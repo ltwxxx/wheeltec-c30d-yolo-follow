@@ -5,14 +5,17 @@
 #    不是重新设计，所以别把它当结论；把它当"如果走 DDS 会长这样"。
 
 import threading
+import time
 
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 
+from follow_bridges.battery_state import BatteryState
 from follow_msgs.msg import TrackArray
 from geometry_msgs.msg import Twist
-from sensor_msgs.msg import BatteryState, LaserScan
+from sensor_msgs.msg import LaserScan
+from std_msgs.msg import Float32
 
 
 class MotionNode(Node):
@@ -45,7 +48,7 @@ class MotionNode(Node):
         # 用默认的 reliable 订雷达，会出现"为了补一帧旧数据把车卡在原地"，这是新手最常踩的 QoS 坑。
         self.create_subscription(TrackArray, 'tracks', self._on_tracks, qos_profile_sensor_data)
         self.create_subscription(LaserScan, 'scan', self._on_scan, qos_profile_sensor_data)
-        self.create_subscription(BatteryState, 'battery', self._on_battery, 10)
+        self.create_subscription(Float32, '/PowerVoltage', self._on_battery, 1)
 
         # ——— ③ 出口：话题名写 "cmd_vel"，真名字由 launch 的 remappings 决定 ———
         self.pub = self.create_publisher(Twist, 'cmd_vel', 10)
@@ -55,7 +58,7 @@ class MotionNode(Node):
         self._tracks_ts = None
         self._scan_front_m = None
         self._scan_ts = None
-        self._voltage_v = None
+        self.battery = BatteryState()
 
         # ——— ④ 定时器：对应你现在的 seq 看门狗，但由 ROS 时钟驱动 ———
         self.create_timer(0.05, self._decide)
@@ -86,7 +89,7 @@ class MotionNode(Node):
 
     def _on_battery(self, msg):
         with self._lock:
-            self._voltage_v = msg.voltage
+            self.battery.observe(msg.data, time.monotonic())
 
     def _stop(self, why):
         self.pub.publish(Twist())
@@ -96,11 +99,14 @@ class MotionNode(Node):
         with self._lock:
             tracks, tracks_ts = self._tracks, self._tracks_ts
             front, scan_ts = self._scan_front_m, self._scan_ts
-            voltage = self._voltage_v
+            battery = self.battery.status(time.monotonic())
 
         now = self.get_clock().now()
+        if battery['limit_mps'] <= 0:
+            self._stop(battery['reason'])
+            return
 
-        # 数据新鲜度检查 —— 三行分别对应你现在的"感知没数据/雷达没数据/电压没数据"
+        # 数据新鲜度检查：感知或雷达超时都拒绝运动。
         if tracks is None or (now - tracks_ts).nanoseconds / 1e9 > self.p['image_max_age_s']:
             self._stop('感知数据超时')
             return
@@ -137,8 +143,7 @@ class MotionNode(Node):
         # 这里只示范"参数放松了也压不回硬上限"的写法。
         if front is not None and front < 0.6 and cmd.linear.x > 0:
             cmd.linear.x = 0.0
-        if voltage is not None and voltage < 11.4 and cmd.linear.x > 0:
-            cmd.linear.x = 0.0
+        cmd.linear.x = min(cmd.linear.x, battery['limit_mps'])
 
         self.pub.publish(cmd)
 

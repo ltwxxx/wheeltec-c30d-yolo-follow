@@ -1,6 +1,6 @@
 # 技术评估：wheeltec-c30d-yolo-follow 与工业级嵌入式机器人软件的差距
 
-调研范围：全文读完 `src/`（14 模块，约 2200 行）、`config/`、`docs/architecture.md`、`docs/IMPLEMENTATION.md`、`docs/tuning-guide.md`、`docs/deployment.md`、`tests/`、`ops/`（systemd 单元、开机监督、发布器）、`requirements/`、`validation/`、`web/templates/follow.html`。另核对了当前分支 `feat/ros2-package` 上的迁移进展：`ros2_ws/src/follow_bridges`（正式 `ament_python` 包）、`follow_bringup`（组合 launch）和 `follow_sim`（S1 运动学仿真）。2026-11-26 在 Docker Linux ARM64 ROS 2 Humble 中完成三包构建与 SIL 验收，主机回归为 `50 passed, 2 skipped`；未连接真车，详见 `docs/ros2-packages.md`。除特别标注外，后文 `src/follow_*.py` 行号对应评估时版本；当前 ROS 桥实现位于 `src/follow_bridges/` 与 `ros2_ws/src/follow_bridges/`。
+调研范围：全文读完 `src/`（14 模块，约 2200 行）、`config/`、`docs/architecture.md`、`docs/IMPLEMENTATION.md`、`docs/tuning-guide.md`、`docs/deployment.md`、`tests/`、`ops/`（systemd 单元、开机监督、发布器）、`requirements/`、`validation/`、`web/templates/follow.html`。另核对了当前分支 `feat/ros2-package` 上的迁移进展：`ros2_ws/src/follow_bridges`（正式 `ament_python` 包）、`follow_bringup`（组合 launch）和 `follow_sim`（S1 运动学仿真）。2026-11-26 在 Docker Linux ARM64 ROS 2 Humble 中完成三包构建与 SIL 验收，主机回归为 `50 passed, 2 skipped`；2026-11-27 完成参考节点电池契约对齐后为 `54 passed, 2 skipped`。未连接真车，详见 `docs/ros2-packages.md`。除特别标注外，后文 `src/follow_*.py` 行号对应评估时版本；当前 ROS 桥实现位于 `src/follow_bridges/` 与 `ros2_ws/src/follow_bridges/`。
 
 **总体判断**：这不是"玩具脚本"级别。它有明显高于业余项目的工程自觉——控制环与感知环解耦、执行器侧独立看门狗、配置范围校验、可复现发布包、真实验收数据，而且已经把"HTTP 桥 + 非 ROS 节点"识别为过渡形态并在用 strangler-fig 逐阶段替换（正式桥包化 + bringup + S1 仿真已验证）。但它的**实时性与故障隔离上限仍受当前进程模型约束**，且**安全体系停留在"软件约定"层面，缺少硬件回路与独立保护通道**。按工业标准衡量，大致处于"实验室可演示 / 产品化前夜"的位置。
 
@@ -314,7 +314,7 @@ GIL / CPU 推理阻塞控制环路：**问题确实存在，但被架构部分�
 5. **无法接入 ROS 生态（正在被逐阶段消解）**。当前 `src/` 应用层用不了 nav2、SMAC/MPPI controller、ros2_control，也没有 `ros2 action`（跟随任务本该是一个 Action：有 goal/feedback/cancel，`docs/ros2-learning-notes-01.md:76-78` 作者自己分析到了），也失去了 `ros2 bag` 黑匣子能力。但 `reference/ros2_ws/src/follow_msgs` 已定义 `FollowPerson.action` 并编译通过，`follow_bringup` 已有 launch + `config/follow_params.yaml`，对应路线图的 B/C/D/E/F 阶段——**这一项不再是"缺失"，而是"排期中"**。
 6. **拓扑复杂度上升而非下降**。现在一台 Pi5 上并存：Docker 容器 + 原厂 3 个 launch + 2 个桥进程 + 2 个 HTTP 端口 + Flask 主进程 4 线程 + 外部 systemd 监督 + Windows 侧 SSH 隧道（`ops/watch-follow.sh:78`）。**排障要跨 5 个层次**，比原生 6 个 ROS 节点更难；桥日志已有就绪与部分错误信息，但仍缺少统一诊断。迁移完成后此项会收敛（launch 取代 pgrep 逻辑、话题取代端口）。
 7. **配置一致性靠人维护**。`follow_settings.py` 需在容器内的 `/tmp` 副本保持一致，靠部署脚本手工 `docker cp` 七个文件（`ops/robot-follow-boot.sh`），`docs/IMPLEMENTATION.md:52` 特意警告"不要只复制个别 Python 文件"——**这类警告本身就是架构缺陷的症状**。阶段 B（ROS Parameters 取代 `config/follow_settings.json`）正是它的根治方案；注意 `reference/ros2_ws/src/follow_bringup/config/follow_params.yaml` 目前与 `config/follow_settings.json` 是两份平行真源，切换期间需防止二者漂移。
-8. **骨架的话题契约与真车不一致，必须在阶段 F 之前修正**（新发现）。`reference/ros2_ws/src/follow_motion/follow_motion/motion_node.py:15,48` 订阅 `sensor_msgs/BatteryState` 的 `battery` 并读 `msg.voltage`（`motion_node.py:89`），而真车实际发布的是 `std_msgs/Float32` 的 `/PowerVoltage`（`src/follow_actuator.py:44`，取 `message.data`）；真车还订 `/odom`（`src/follow_actuator.py:45`）。既然 S1 已证明"话题名严格对齐"就是 sim-to-real 的全部机制，那么骨架里这个类型不匹配会让参考实现连上仿真时看似正常、连上实车时静默失效。另外 `motion_node.py:140` 用硬编码 `voltage < 11.4` 做低压判断，与现役 `SETTINGS.battery_slow_v = 10.8` / `battery_stop_v = 10.5`（`src/follow_settings.py:38-39`）语义不同，且丢掉了中位数滤波与 3 s 锁定语义（`src/battery_state.py:25-30`）——迁移时这两处都要显式对齐，不能"顺手简化"。
+8. **骨架的电池话题契约已与真车对齐**（2026-11-27 修正）。`reference/ros2_ws/src/follow_motion/follow_motion/motion_node.py` 现在订阅 `std_msgs/Float32` 的 `/PowerVoltage` 并读取 `msg.data`，直接复用 `follow_bridges.battery_state.BatteryState` 的中位数滤波、`10.5 V / 3 s` 锁存和 `10.8 V` 低速语义。无电压或锁存时发布零速度，低速未锁存时按 `fallback_speed_mps` 限速；锁存后不会自动恢复，正式 Action 阶段仍需显式 arm 或重启路径。参数示例同步为 `voltage_stop_v`、`voltage_slow_v`、`voltage_stop_delay_s`、`voltage_recover_s`。这消除了阶段 E/F 把错误接口固化进运行系统的风险；参考目录仍不参与活动 workspace 构建。
 
 ### 判断
 
@@ -326,8 +326,7 @@ GIL / CPU 推理阻塞控制环路：**问题确实存在，但被架构部分�
    - 附带一条：**硬件缺席时必须拒绝运动而不是假装可用**。当前 `/health` 在无底盘时报 `available_forward_mps: 0.0`（依据 `src/follow_actuator.py:106-107,146`），这是正确行为，不是待修的 bug。
 2. **HTTP 桥本身确实不适合作为终态**，理由不变且可量化：每帧 base64+JSON 的 CPU/拷贝成本（第 1、2 节）、请求-响应模型重造订阅语义（`X-After-Frame`，`src/follow_control.py:99-100`）、QoS/deadline/liveliness 语义丢失、TF 只能传标量 age。这些是结构性损失，参数调不出来。
 3. **建议路径（不改代码，仅评估）**：按既定 B→F 推进即可，无需另起炉灶。具体优先级我会这样排：
-   - **先修第 8 弊的契约不一致**（BatteryState vs Float32、硬编码 11.4 V），否则阶段 E/F 会把一个静默失效的接口固化下来。
-   - **B（Parameters）**：顺带解决第 6 节的"配置不可热更新"和第 7 节的双真源漂移风险；注意保留 `load_settings()` 的范围校验语义（`src/follow_settings.py:54-99`），ROS Parameters 的 range 检查覆盖不到跨字段不变式（如 `stop_m < resume_m`、`fallback ≤ max ≤ .25`）。
+   - **第 8 项电池契约已修正**；下一步进入 **B（Parameters）**：解决第 6 节的"配置不可热更新"和第 7 节的双真源漂移风险；注意保留 `load_settings()` 的范围校验语义（`src/follow_settings.py:54-99`），ROS Parameters 的 range 检查覆盖不到跨字段不变式（如 `stop_m < resume_m`、`fallback ≤ max ≤ .25`）。
    - **C（follow_bringup launch）** 取代 `ops/robot-follow-boot.sh` 的 pgrep 逻辑 —— 直接消除第 6 弊与"docker cp 七文件"的一致性风险。
    - **D（rosbag2 + launch_testing）** 补第 7 节的黑匣子缺口，同时给三个未测循环（`capture`/`worker`/`control_loop`）提供集成测试载体。
    - **E/F（FollowPerson action + TrackArray.msg）** 才动控制行为，必须留实车验收窗口。

@@ -154,6 +154,12 @@ ros2 launch follow_sim mujoco_sil.launch.py person_x:=3.4 person_y:=1.4
 - `mj_ray` 只跳过车身，不跳过轮子；射线起点在车顶 `lidar` site，才不会被自己的车轮挡住。
 - 仍未验证：真车话题名与 TF 帧名、相机标定、底盘动力学与制动距离。MuJoCo SIL 只证明“控制逻辑与接口自洽”，不构成车辆安全验收。
 
+## 2026-11-27 电池契约对齐
+
+参考 `follow_motion` 已改为订阅 `std_msgs/Float32` 的 `/PowerVoltage` 并读取 `msg.data`，同时复用 `follow_bridges.battery_state.BatteryState` 的中位数滤波与低压锁存逻辑。无电压或低压锁存时发布零速度；低压但未锁存时沿用 `0.10 m/s` fallback。锁存后不会自动恢复，正式 Action 阶段仍需显式 arm 或重启路径。
+
+`reference/ros2_ws/` 仍不参与活动 workspace 构建。本轮只对齐参考契约，没有修改实车 systemd、人工停止路径或主动安全参数；新增契约回归后主机套件为 `54 passed, 2 skipped`，两项跳过仍因缺少可选 MuJoCo 依赖。
+
 ## 2026-11-26 安装与 SIL 验收
 
 验收环境为 Docker Desktop 中的 Linux ARM64 ROS 2 Humble，镜像 `ros2-learn:follow-acceptance`（基于本机 `ros2-learn:dev`），Python 3.10、OpenCV 4.5.4、NumPy 1.21.5。仓库挂载到 `/work`，主验收使用 `ROS_DOMAIN_ID=42`，独立健康状态迁移探针使用 `ROS_DOMAIN_ID=43`，均设置 `ROS_LOCALHOST_ONLY=1`。本次没有连接真车，也没有修改实车 systemd 单元或人工停止路径。

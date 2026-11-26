@@ -39,8 +39,10 @@ follow_safety:
     min_stop_distance_m: 0.35        # 雷达到人的最小间距
     lidar_watchdog_s: 1.0            # 雷达多久没数据就停
     cmd_watchdog_s: 0.6              # 上游多久没发速度就停（对应现在的 seq 看门狗）
-    voltage_lock_threshold_v: 11.4   # 低于此电压禁止前进（对应 BatterySafetyLock）
-    voltage_unlock_hysteresis_v: 0.4 # 回迟，防止在阈值附近反复锁/放
+    voltage_stop_v: 10.5
+    voltage_slow_v: 10.8
+    voltage_stop_delay_s: 3.0
+    voltage_recover_s: 5.0
     corridor_halfwidth_m: 0.45
 
 follow_session:
