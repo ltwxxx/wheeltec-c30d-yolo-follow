@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from runtime_paths import config_path
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,11 @@ class Settings:
     @property
     def calibrated(self):
         return self.geometry_verified and self.braking_verified and self.camera_to_front_m is not None
+
+    @property
+    def forward_ceiling_mps(self):
+        # Highest command exercised in the recorded low-speed chassis trial.
+        return self.max_speed_mps if self.braking_verified else min(.07, self.max_speed_mps)
 
 
 def load_settings(path=None):

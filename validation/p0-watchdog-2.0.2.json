@@ -1,0 +1,26 @@
+{
+  "scope": "ROS loop timing on isolated /codex_validation/cmd_vel; no chassis motion",
+  "watchdog_s": 0.28,
+  "trials": 10,
+  "zero_observed_ms": [
+    289.3593279986817,
+    315.1029809996544,
+    326.88138500088826,
+    323.44489400020393,
+    302.49762200037367,
+    314.3878240007325,
+    304.1260890004196,
+    281.8012980005733,
+    288.88272999938636,
+    285.4732559990225
+  ],
+  "actuator_sha256": "15db53edfbe980688e042d9aecaceb89bfebd2fc17e500fc9a1f1f2f2b179423",
+  "timer_intervals": 86,
+  "timer_period_ms": 50.0,
+  "max_timer_jitter_ms": 6.436078999468009,
+  "passed_100ms_jitter": true,
+  "max_timeout_overshoot_ms": 46.88138500088826,
+  "passed_100ms_overshoot": true,
+  "max_zero_observed_ms": 326.88138500088826,
+  "passed_350ms": true
+}

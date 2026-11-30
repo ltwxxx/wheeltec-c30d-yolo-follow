@@ -139,9 +139,9 @@ def test_visual_fallback_never_fast_or_close():
     assert planner.plan(person, sensors, 1., 1., 0., .25).forward_mps == 0
 
 
-def test_unlocked_cruise_reaches_requested_speed_only_in_unlocked_session():
+def test_unverified_braking_caps_all_follow_modes():
     settings = replace(CFG, braking_verified=False, unlocked_cruise_mps=.25)
-    for mode, expected in (("unlocked", .25), ("auto", .10), (1, .10)):
+    for mode, expected in (("unlocked", .07), ("auto", .07), (1, .07)):
         session = FollowSession(settings)
         session.start(mode, 1.)
         for now in np.arange(1., 2.5, .1):
@@ -150,7 +150,7 @@ def test_unlocked_cruise_reaches_requested_speed_only_in_unlocked_session():
 
 
 def test_unlocked_cruise_slows_for_clearance_turns_and_uncertain_range():
-    planner = FollowMotion(replace(CFG, braking_verified=False, unlocked_cruise_mps=.25))
+    planner = FollowMotion(replace(CFG, braking_verified=True, unlocked_cruise_mps=.25))
     obs, sensors = scene(1., distance=1.8, front=1.8)
     target = obs[1]
     planner.plan(target, sensors, 1., 1., 0., .25, unlocked=True)
@@ -292,7 +292,7 @@ def test_low_confidence_duplicate_torso_does_not_block_selected_person():
 
 
 @pytest.fixture
-def viewer(monkeypatch):
+def viewer(monkeypatch, tmp_path):
     monkeypatch.setenv('WHEELTEC_EDGE_MODEL', 'test-model')
     module = types.ModuleType('edge_detector')
     module.Detector = FakeDetector
@@ -300,7 +300,11 @@ def viewer(monkeypatch):
     sys.modules.pop('camera_viewer', None)
     import camera_viewer as viewer
     viewer.control_link.update(HEALTH)
-    viewer.actuator_request = lambda *args, **kwargs: {'ok': True}
+    now = viewer.time.monotonic()
+    viewer.control_link.update(health_at=now, bridge_time=now)
+    viewer.SHUTDOWN_KEY_FILE = tmp_path / 'shutdown.key'
+    viewer.SHUTDOWN_KEY_FILE.write_bytes(b'x'*48)
+    viewer.actuator_request = lambda *args, **kwargs: {'ok': True, 'arm_id': 'test-arm'}
     return viewer
 
 
@@ -338,6 +342,98 @@ def test_shutdown_requires_confirmation_and_does_not_run_on_invalid_request(view
     assert viewer.app.test_client().post('/shutdown', json={}).status_code == 400
 
 
+def test_status_is_read_only_and_shutdown_requires_independent_credential(viewer, monkeypatch):
+    client = viewer.app.test_client()
+    viewer.session.start('auto', viewer.time.monotonic())
+    monkeypatch.setattr(viewer, 'actuator_request', lambda *a: pytest.fail('unauthorized control'))
+    status = client.get('/status')
+    assert viewer.SHUTDOWN_KEY_FILE.read_bytes() not in status.data
+    request = {'confirm': 'shutdown-host', 'boot_id': status.json['start_status'][0]}
+    assert client.post('/shutdown', json=request).status_code == 403
+    assert client.post('/shutdown', json=dict(request, operator_key='wrong')).status_code == 403
+    viewer.SHUTDOWN_KEY_FILE.unlink()
+    assert client.post('/shutdown', json=request).status_code == 503
+    assert viewer.session.armed and not viewer.shutting_down
+
+
+def test_planner_progresses_during_blocked_io_and_coalesces_plans(viewer, monkeypatch):
+    import threading
+    entered, release = threading.Event(), threading.Event()
+    def slow_bridge(*args):
+        entered.set()
+        assert release.wait(2)
+        return {'ok': True}
+    monkeypatch.setattr(viewer, 'actuator_request', slow_bridge)
+    now = viewer.time.monotonic()
+    viewer.plan_tick(now)
+    sender = threading.Thread(target=viewer.send_latest_command)
+    sender.start()
+    try:
+        assert entered.wait(1)
+        viewer.plan_tick(now + .05)
+        viewer.plan_tick(now + .10)
+        assert viewer.pending_command[0] == now + .10
+        assert viewer.state['control_tick_at'] == now + .10
+    finally:
+        release.set()
+        sender.join(2)
+    assert not sender.is_alive()
+
+
+def test_cancelled_plan_is_discarded_at_dispatch(viewer, monkeypatch):
+    viewer.plan_tick(viewer.time.monotonic())
+    assert viewer.app.test_client().post('/follow', json={'target': None}).status_code == 200
+    monkeypatch.setattr(viewer, 'actuator_request', lambda *a: pytest.fail('dispatch after stop'))
+    viewer.send_latest_command()
+    assert viewer.pending_command is None
+
+
+def test_dispatch_uses_bridge_clock_and_zeroes_delayed_or_failed_plans(viewer, monkeypatch):
+    client = viewer.app.test_client()
+    clock = [100.]
+    monkeypatch.setattr(viewer.time, 'monotonic', lambda: clock[0])
+    viewer.control_link.update(health_at=clock[0], bridge_time=40.)
+    result = client.post('/follow', headers={'X-Follow-Page': 'a'*36}, json={
+        'target': 'unlocked', 'seq': 1, 'start_status': client.get('/status').json['start_status']})
+    assert result.status_code == 200
+    commands = []
+    monkeypatch.setattr(viewer, 'actuator_request', lambda method, path, data: commands.append(data))
+    for t in (100.05, 100.10, 100.15, 100.20):
+        clock[0] = viewer.observation_time = t
+        viewer.observations, viewer.observation_sensors = scene(t, distance=2.)
+        viewer.plan_tick(t)
+        viewer.send_latest_command()
+    assert commands[-1]['active'] and 0 < commands[-1]['forward_mps'] <= .07
+    assert commands[-1]['arm_id'] == 'test-arm' and commands[-1]['plan_at'] == pytest.approx(40.20)
+
+    viewer.plan_tick(clock[0])
+    clock[0] += .15
+    viewer.send_latest_command()
+    assert not commands[-1]['active']
+
+    def fail_update(*args, **kwargs):
+        raise RuntimeError('test planning failure')
+
+    monkeypatch.setattr(viewer.session, 'update', fail_update)
+    viewer.plan_tick(clock[0])
+    viewer.send_latest_command()
+    assert viewer.follow['state'] == 'fault_paused' and not commands[-1]['active']
+
+
+def test_one_odometry_sample_cannot_confirm_shutdown(viewer, monkeypatch):
+    now = [100.]
+    monkeypatch.setattr(viewer.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(viewer.time, 'sleep', lambda seconds: now.__setitem__(0, now[0]+seconds))
+    monkeypatch.setattr(viewer.subprocess, 'run', lambda *a, **kw: pytest.fail('must not shut down'))
+    def bridge(method, path, *args):
+        return dict(active=False, sent={'forward_mps': 0., 'turn_rad_s': 0.},
+                    odometry={'at': 100., 'age_s': now[0]-100., 'forward_mps': 0., 'turn_rad_s': 0.})
+    viewer.actuator_request = bridge
+    response = viewer.app.test_client().post('/shutdown', json={
+        'confirm': 'shutdown-host', 'boot_id': viewer.BOOT_MARKER, 'operator_key': 'x'*48})
+    assert response.status_code == 503 and not viewer.shutting_down
+
+
 def test_shutdown_only_after_continuously_stopped_odometry(viewer, monkeypatch):
     calls = []
     now = [100.]
@@ -346,8 +442,13 @@ def test_shutdown_only_after_continuously_stopped_odometry(viewer, monkeypatch):
     monkeypatch.setattr(viewer.subprocess, 'run', lambda argv, **kw: calls.append(argv))
     health = dict(active=False, sent={'forward_mps': 0., 'turn_rad_s': 0.},
                   odometry={'age_s': .01, 'forward_mps': 0., 'turn_rad_s': 0.})
-    viewer.actuator_request = lambda method, path, *args: health if path == '/health' else {'ok': True}
-    response = viewer.app.test_client().post('/shutdown', json={'confirm': 'shutdown-host', 'boot_id': viewer.START_SESSION})
+    def bridge(method, path, *args):
+        if path == '/health':
+            health['odometry']['at'] = now[0] - health['odometry']['age_s']
+            return health
+        return {'ok': True}
+    viewer.actuator_request = bridge
+    response = viewer.app.test_client().post('/shutdown', json={'confirm': 'shutdown-host', 'boot_id': viewer.BOOT_MARKER, 'operator_key': 'x'*48})
     assert response.status_code == 200 and now[0] >= 100.3
     assert calls == [['sudo', '-n', 'systemctl', 'poweroff']]
 
@@ -359,6 +460,11 @@ def test_shutdown_rejects_moving_or_stale_odometry(viewer, monkeypatch):
     monkeypatch.setattr(viewer.subprocess, 'run', lambda *a, **kw: pytest.fail('must not shut down'))
     health = dict(active=False, sent={'forward_mps': 0., 'turn_rad_s': 0.},
                   odometry={'age_s': 3., 'forward_mps': .1, 'turn_rad_s': 0.})
-    viewer.actuator_request = lambda method, path, *args: health if path == '/health' else {'ok': True}
-    response = viewer.app.test_client().post('/shutdown', json={'confirm': 'shutdown-host', 'boot_id': viewer.START_SESSION})
+    def bridge(method, path, *args):
+        if path == '/health':
+            health['odometry']['at'] = now[0] - health['odometry']['age_s']
+            return health
+        return {'ok': True}
+    viewer.actuator_request = bridge
+    response = viewer.app.test_client().post('/shutdown', json={'confirm': 'shutdown-host', 'boot_id': viewer.BOOT_MARKER, 'operator_key': 'x'*48})
     assert response.status_code == 503 and not viewer.shutting_down

@@ -1,0 +1,74 @@
+{
+  "observed_at": "2026-11-30T19:23:03+08:00",
+  "version": "2.0.2",
+  "release_sha256": "315a6116ac25117878eeab4a195eb752b2103a16baba862e22a016693adf05cc",
+  "sample_count": 61,
+  "sample_interval_s": 0.5,
+  "scope": "Stationary, HTTP polling after deployment, no real motion or shutdown",
+  "all_idle_with_zero_sent": true,
+  "ready_samples": 60,
+  "available_forward_mps": 0.07,
+  "braking_verified": false,
+  "voltage_range_V": [
+    12.16,
+    12.16
+  ],
+  "distinct_odometry_samples": 61,
+  "max_odometry_age_s": 0.06006337599865219,
+  "max_abs_odometry_forward_mps": 0.0,
+  "max_abs_odometry_turn_rad_s": 0.0,
+  "max_sampled_control_jitter_ms": 1.97,
+  "median_reported_fps": 12.18,
+  "last_reported_latency_p95_ms": 224.9,
+  "readiness_recheck": {
+    "samples": 91,
+    "interval_s": 0.5,
+    "ready_counts": {
+      "control": 91,
+      "video": 91,
+      "aligned": 91,
+      "lidar": 90,
+      "base": 91
+    },
+    "all_ready_samples": 90,
+    "misses": [
+      {
+        "index": 37,
+        "flags": {
+          "control": true,
+          "video": true,
+          "aligned": true,
+          "lidar": false,
+          "base": true
+        },
+        "image_age_s": 0.3334123450003972,
+        "lidar_age_s": 0.409358095999778
+      }
+    ]
+  },
+  "final_deployment": {
+    "observed_at": "2026-11-30T19:27:01+08:00",
+    "release_sha256": "10b4ff5d4ba1ba6b2af2cd18b94e4634a680b1aba17960a8807c8a06b4e30305",
+    "verified_installed_file_digests": 38,
+    "samples": 61,
+    "interval_s": 0.5,
+    "ready_counts": {
+      "control": 61,
+      "video": 61,
+      "aligned": 61,
+      "lidar": 61,
+      "base": 61
+    },
+    "all_ready_samples": 61,
+    "misses": [],
+    "idle_zero_sent_and_odometry_all_samples": true,
+    "voltage_range_V": [
+      12.15,
+      12.15
+    ],
+    "distinct_odometry_samples": 61,
+    "max_sampled_control_jitter_ms": 6.07,
+    "median_reported_fps": 11.19,
+    "last_reported_latency_p95_ms": 235.5
+  }
+}

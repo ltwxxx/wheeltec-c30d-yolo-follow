@@ -2,8 +2,10 @@ from http.client import HTTPConnection, HTTPException
 from io import BytesIO
 import json
 import logging
+from logging.handlers import QueueHandler, QueueListener
 import os
 from pathlib import Path
+from queue import SimpleQueue
 import secrets
 import subprocess
 from collections import deque
@@ -66,14 +68,18 @@ CONTROL_TIMEOUT = 0.22
 CONTROL_PERIOD_S = 0.05
 EDGE_CAPTURE_PERIOD_S = 0.05
 EDGE_PREVIEW_PERIOD_S = 0.25
-START_SESSION = secrets.token_hex(8)
+# Public restart marker for idempotent starts, never an authorization credential.
+BOOT_MARKER = secrets.token_hex(8)
+SHUTDOWN_KEY_FILE = Path.home() / '.config' / 'wheeltec-follow' / 'shutdown.key'
+command_ready = threading.Condition(lock)
+pending_command = None
+arm_id = None
 AUTO_TARGET = 'auto'
 UNLOCKED_TARGET = 'unlocked'
 AUTO_TARGETS = (AUTO_TARGET, UNLOCKED_TARGET)
 LOCAL_TRIAL_SECONDS = 10
 LOCAL_TRIAL_FORWARD_MPS = 0.07
-_control_http = None
-_control_http_lock = threading.Lock()
+_http_connections = threading.local()
 control_link = {'ready': False, 'subscribers': 0, 'battery_voltage': None,
                 'fast_forward': False, 'error': '正在连接底盘控制桥', 'available_forward_mps': 0., 'battery': {}, 'sent': {}, 'odometry': None}
 last_page_heartbeat = 0.0
@@ -99,72 +105,103 @@ def protect_console(response):
 
 
 def actuator_request(method, path, payload=None):
-    global _control_http
     body = json.dumps(payload).encode() if payload is not None else None
     headers = {'Content-Type': 'application/json'} if body is not None else {}
-    with _control_http_lock:
-        if _control_http is None:
-            _control_http = HTTPConnection(CONTROL_URL, CONTROL_PORT, timeout=CONTROL_TIMEOUT)
+    connection = getattr(_http_connections, 'bridge', None)
+    if connection is None:
+        connection = _http_connections.bridge = HTTPConnection(CONTROL_URL, CONTROL_PORT, timeout=CONTROL_TIMEOUT)
+    try:
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        data = json.loads(response.read(4096))
+        if response.status != 200:
+            raise RuntimeError(data.get('error', f'控制桥 HTTP {response.status}'))
+        return data
+    except (OSError, HTTPException, ValueError, RuntimeError):
+        connection.close()
+        _http_connections.bridge = None
+        raise
+
+
+def refresh_health():
+    while True:
         try:
-            _control_http.request(method, path, body=body, headers=headers)
-            response = _control_http.getresponse()
-            data = json.loads(response.read(4096))
-            if response.status != 200:
-                raise RuntimeError(data.get('error', f'控制桥 HTTP {response.status}'))
-            return data
-        except (OSError, HTTPException, ValueError, RuntimeError):
-            _control_http.close()
-            _control_http = None
-            raise
+            health = actuator_request('GET', '/health')
+            with lock:
+                control_link.update(health)
+                control_link.update(ready=bool(health.get('ok')), error='', health_at=time.monotonic())
+        except (OSError, HTTPException, ValueError, RuntimeError) as exc:
+            with lock:
+                control_link.update(ready=False, error=f'底盘控制桥不可用：{exc}')
+        time.sleep(.5)
 
 
-def publish_actuator_command(active, forward=0.0, turn=0.0):
-    return actuator_request('POST', '/command', {
-        'active': active, 'forward_mps': forward, 'turn_rad_s': turn,
-    })
+def plan_tick(now):
+    global pending_command
+    with command_ready:
+        previous = state.get('control_tick_at')
+        if previous is not None:
+            state['control_jitter_ms'] = round(abs(now - previous - CONTROL_PERIOD_S) * 1000, 2)
+        state['control_tick_at'] = now
+        try:
+            session.update(observations, observation_sensors, observation_time, now,
+                           health_view(now), enabled=state['enabled'] and not state.get('inference_error', False))
+        except Exception:
+            logging.getLogger(__name__).exception('Control update failed')
+            session._wait('fault_paused', '控制计算异常，等待有效传感器数据', now)
+        if not VIEW_ONLY:
+            # Single latest plan: network stalls cannot build a backlog of motion.
+            pending_command = (now, start_generation, observation_time,
+                               follow['forward_mps'], follow['turn_rad_s'])
+            command_ready.notify()
 
 
 def control_loop():
-    next_health = 0.0
-    last_measured_frame = 0.0
     while True:
         tick = time.monotonic()
-        if tick >= next_health:
-            try:
-                health = actuator_request('GET', '/health')
-                with lock:
-                    control_link.update(health)
-                    control_link.update(ready=bool(health.get('ok')), error='', health_at=time.monotonic())
-            except (OSError, HTTPException, ValueError, RuntimeError) as exc:
-                with lock:
-                    control_link.update(ready=False, error=f'底盘控制桥不可用：{exc}')
-            next_health = tick + .5
-        with motion_lock:
+        plan_tick(tick)
+        time.sleep(max(.001, CONTROL_PERIOD_S - (time.monotonic() - tick)))
+
+
+def send_latest_command():
+    global pending_command
+    # Serialize the final dispatch with manual arm/stop. Planning never takes this lock.
+    with motion_lock:
+        with lock:
+            if pending_command is None:
+                return
+            tick, generation, frame_at, forward, turn = pending_command
+            pending_command = None
+            if generation != start_generation:
+                return
+            now = time.monotonic()
+            active = bool(session.armed and (forward or turn) and now - tick < .10
+                          and now - frame_at <= FRAME_TIMEOUT and health_view(now)['ready'])
+            payload = {'active': active}
+            if session.armed and 'bridge_time' in control_link:
+                # Estimate the bridge monotonic timestamp conservatively from its last reply.
+                plan_at = control_link['bridge_time'] + (tick - control_link['health_at'])
+                payload.update(arm_id=arm_id, plan_at=plan_at)
+            if active:
+                payload.update(forward_mps=forward, turn_rad_s=turn)
+        try:
+            actuator_request('POST', '/command', payload)
             with lock:
-                now = time.monotonic()
-                try:
-                    session.update(observations, observation_sensors, observation_time, now,
-                                   health_view(now), enabled=state['enabled'] and not state.get('inference_error', False))
-                except Exception:
-                    logging.getLogger(__name__).exception('Control update failed')
-                    session._wait('fault_paused', '控制计算异常，等待有效传感器数据', now)
-                forward, turn = follow['forward_mps'], follow['turn_rad_s']
-                active = bool(session.armed and (forward or turn) and not VIEW_ONLY)
-            if not VIEW_ONLY:
-                try:
-                    publish_actuator_command(active, forward if active else 0., turn if active else 0.)
-                    with lock:
-                        session.sent(forward if active else 0., turn if active else 0.)
-                except (OSError, HTTPException, ValueError, RuntimeError) as exc:
-                    with lock:
-                        control_link.update(ready=False, error=f'底盘控制通道中断：{exc}')
-                        session.sent(0., 0.)
+                session.sent(forward if active else 0., turn if active else 0.)
+                if frame_at and frame_at != state.get('ack_frame_at'):
+                    ack = time.monotonic()
+                    control_performance.append((ack, ack - frame_at))
+                    state['ack_frame_at'] = frame_at
+        except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             with lock:
-                state['control_tick_at'] = time.monotonic()
-                if observation_time and observation_time != last_measured_frame:
-                    control_performance.append((state['control_tick_at'], state['control_tick_at'] - observation_time))
-                    last_measured_frame = observation_time
-        time.sleep(max(.005, CONTROL_PERIOD_S - (time.monotonic() - tick)))
+                control_link.update(ready=False, error=f'底盘控制通道中断：{exc}')
+
+
+def command_sender():
+    while True:
+        with command_ready:
+            command_ready.wait_for(lambda: pending_command is not None)
+        send_latest_command()
 
 
 def follow_armed():
@@ -173,6 +210,8 @@ def follow_armed():
 
 def health_view(now):
     view = dict(control_link)
+    if now - view.get('health_at', float('-inf')) > 1. or 'bridge_time' not in view:
+        view['ready'] = False
     if view.get('odometry'):
         view['odometry'] = dict(view['odometry'])
         view['odometry']['age_s'] += max(0., now - view.get('health_at', now))
@@ -349,8 +388,8 @@ def worker():
 
 @app.get('/')
 def home():
-    return render_template('follow.html', max_speed=AUTO_MAX_FORWARD_MPS if EDGE_MODEL else MAX_FORWARD_MPS,
-                           low_speed=MAX_FORWARD_MPS,
+    return render_template('follow.html', max_speed=min(SETTINGS.forward_ceiling_mps, AUTO_MAX_FORWARD_MPS if EDGE_MODEL else MAX_FORWARD_MPS),
+                           low_speed=min(SETTINGS.forward_ceiling_mps, MAX_FORWARD_MPS),
                            follow_distance=ARRIVAL_DISTANCE_M, edge=bool(EDGE_MODEL),
                            trial_seconds=LOCAL_TRIAL_SECONDS, trial_speed=LOCAL_TRIAL_FORWARD_MPS)
 
@@ -378,7 +417,7 @@ def detection():
 
 @app.post('/follow')
 def set_follow():
-    global start_generation
+    global start_generation, arm_id
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or 'target' not in data:
         return {'error': '请选择人物编号'}, 400
@@ -419,18 +458,21 @@ def set_follow():
                 return {'error': '启动请求已过期'}, 409
             snapshot = data.get('start_status')
             if not (isinstance(snapshot, list) and len(snapshot) == 3
-                    and snapshot[0] == START_SESSION and snapshot[2] == start_generation
+                    and snapshot[0] == BOOT_MARKER and snapshot[2] == start_generation
                     and type(snapshot[1]) in (int, float) and now - 2.5 <= snapshot[1] <= now):
                 return {'error': '页面状态已更新，请等待刷新后重试'}, 409
             if session.armed:
                 return {'error': '请先停止当前跟随'}, 409
-            if not state['enabled'] or not control_link['ready']:
+            if not state['enabled'] or not health_view(now)['ready']:
                 return {'error': '请等待识别和底盘就绪'}, 503
             if target not in AUTO_TARGETS and target not in state['ids']:
                 return {'error': '所选人物编号已失效，请重新选择'}, 409
             page_actions[owner] = seq
         try:
-            actuator_request('POST', '/arm', {})
+            response = actuator_request('POST', '/arm', {})
+            arm_id = response.get('arm_id')
+            if not arm_id:
+                raise RuntimeError('执行器版本不匹配，请同步部署控制服务和执行器')
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             return {'error': str(exc)}, 503
         with lock:
@@ -445,12 +487,26 @@ def set_follow():
 def shutdown_host():
     global start_generation, shutting_down
     data = request.get_json(silent=True) or {}
-    if not isinstance(data, dict) or data.get('confirm') != 'shutdown-host' or data.get('boot_id') != START_SESSION:
+    if (not isinstance(data, dict) or data.get('confirm') != 'shutdown-host'
+            or data.get('boot_id') != BOOT_MARKER):
         return {'error': '请确认关闭车载主机'}, 400
     if not EDGE_MODEL or VIEW_ONLY:
         return {'error': '仅车端控制入口可关闭主机'}, 409
+    audit = logging.getLogger('follow.shutdown')
+    try:
+        key = SHUTDOWN_KEY_FILE.read_bytes().strip()
+    except OSError:
+        audit.warning('shutdown denied: operator credential unavailable')
+        return {'error': '请先配置车端关机授权码'}, 503
+    supplied = data.get('operator_key')
+    if len(key) < 32 or not isinstance(supplied, str) or not secrets.compare_digest(key, supplied.encode('utf-8', 'replace')):
+        audit.warning('shutdown denied: invalid operator credential')
+        return {'error': '关机授权码无效'}, 403
+    audit.warning('shutdown authorized: requesting stop')
     with motion_lock:
         with lock:
+            if shutting_down:
+                return {'error': '关机已在进行中'}, 409
             shutting_down = True
             start_generation += 1
             session.stop(time.monotonic(), '准备关闭车载主机')
@@ -465,16 +521,20 @@ def shutdown_host():
                            and sent.get('turn_rad_s') == 0 and odom and odom['age_s'] < .5
                            and abs(odom['forward_mps']) < .01 and abs(odom['turn_rad_s']) < .02)
                 if stopped:
-                    stopped_since = stopped_since or time.monotonic()
-                    if time.monotonic() - stopped_since >= .3:
+                    sample_at = odom['at']
+                    if stopped_since is None or sample_at < stopped_since:
+                        stopped_since = sample_at
+                    if sample_at - stopped_since >= .3:
                         break
                 else:
                     stopped_since = None
                 time.sleep(.05)
             else:
                 raise RuntimeError('未确认底盘持续零速度，未执行关机')
+            audit.warning('shutdown approved: stationary, requesting poweroff')
             subprocess.run(['sudo', '-n', 'systemctl', 'poweroff'], check=True, timeout=3)
-        except (OSError, HTTPException, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+            audit.warning('shutdown aborted: %s', exc)
             with lock:
                 shutting_down = False
             return {'error': str(exc)}, 503
@@ -532,18 +592,19 @@ def status():
                            'image_age_s': age if observation_time else None,
                            'lidar_age_s': now - sensors.lidar.at if sensors and sensors.lidar else None,
                            'trial_block_reason': None},
-                       control_ready=control_link['ready'], control_error=control_link['error'],
+                       control_ready=health_view(now)['ready'], control_error=control_link['error'],
                        battery_voltage=control_link.get('battery_voltage'), battery=control_link.get('battery', {}),
                        actuator={'sent': control_link.get('sent'), 'odometry': health_view(now).get('odometry')},
                        video=state['frame'] is not None, view_only=VIEW_ONLY,
                        backend='robot' if EDGE_MODEL else 'wsl', detect_ms=state['detect_ms'], version=VERSION,
                        performance={'fps': round(fps, 2), 'latency_p95_ms': round(latencies[min(len(latencies)-1, int(len(latencies)*.95))], 1) if latencies else None,
+                                    'control_jitter_ms': state.get('control_jitter_ms'),
                                     'capture_fetch_ms': state.get('capture_fetch_ms'), 'capture_age_ms': state.get('capture_age_ms'),
                                     'worker_start_age_ms': state.get('worker_start_age_ms'), 'worker_end_age_ms': state.get('worker_end_age_ms'),
                                     'latency_basis': 'camera receive to control bridge acknowledgement'},
                        reid=state.get('reid', {}), calibration={'geometry': SETTINGS.geometry_verified,
                            'braking': SETTINGS.braking_verified, 'basis': '原厂模型，安装位置未改动'},
-                       events=list(session.events)[-10:], start_status=[START_SESSION, now, start_generation])
+                       events=list(session.events)[-10:], start_status=[BOOT_MARKER, now, start_generation])
 
 
 @app.get('/video')
@@ -568,7 +629,19 @@ def preview():
 
 
 if __name__ == '__main__':
+    # Control transitions may be logged while holding the state lock.
+    # Keep journal writes off the planner thread.
+    records = SimpleQueue()
+    listener = QueueListener(records, logging.StreamHandler())
+    for name in ('follow.events', __name__):
+        logger = logging.getLogger(name)
+        logger.addHandler(QueueHandler(records))
+        logger.propagate = False
+    listener.start()
     threading.Thread(target=capture, daemon=True).start()
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=refresh_health, daemon=True).start()
+    if not VIEW_ONLY:
+        threading.Thread(target=command_sender, daemon=True).start()
     threading.Thread(target=control_loop, daemon=True).start()
     app.run(host='127.0.0.1', port=VIEWER_PORT, threaded=True)

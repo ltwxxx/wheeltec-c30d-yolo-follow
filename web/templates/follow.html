@@ -220,7 +220,16 @@
         <button type="button" id="start-unlocked" disabled>启动不认主跟随</button>
         {% endif %}
         <button type="button" id="detection-toggle" disabled>开启人物识别</button>
-        {% if edge %}<button type="button" id="shutdown-host">关闭车载主机</button>{% endif %}
+        {% if edge %}<button type="button" id="shutdown-host">关闭车载主机</button>
+        <dialog id="shutdown-dialog">
+          <form method="dialog">
+            <label for="shutdown-key">车端关机授权码</label>
+            <input type="password" id="shutdown-key" autocomplete="off" required>
+            <p>确认后先停止跟随，待底盘静止再关闭主机。电池总开关仍需手动关闭。</p>
+            <button type="submit" value="cancel" formnovalidate>取消</button>
+            <button type="submit" value="shutdown">确认关机</button>
+          </form>
+        </dialog>{% endif %}
         <p id="action-error" role="alert" hidden></p>
         <dl class="metrics">
           <div><dt id="distance-label">目标距离</dt><dd><span id="distance">—</span><small>m</small></dd></div>
@@ -498,8 +507,16 @@
     }));
     stop.addEventListener('click', () => send('/follow', {target: null, seq: nextFollowSequence()}));
     get('shutdown-host')?.addEventListener('click', () => {
-      if (pageState && confirm('关闭车载 Linux 主机？会先停止跟随并确认底盘静止。电池总开关仍需手动关闭。')) {
-        send('/shutdown', {confirm:'shutdown-host', boot_id:pageState.start_status[0]});
+      const dialog = get('shutdown-dialog');
+      dialog.returnValue = 'cancel';
+      dialog.showModal();
+    });
+    get('shutdown-dialog')?.addEventListener('close', () => {
+      const input = get('shutdown-key');
+      const operatorKey = input.value;
+      input.value = '';
+      if (get('shutdown-dialog').returnValue === 'shutdown') {
+        send('/shutdown', {confirm:'shutdown-host', boot_id:pageState?.start_status?.[0], operator_key:operatorKey});
       }
     });
     if (snapshots) {

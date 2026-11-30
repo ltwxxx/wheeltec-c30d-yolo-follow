@@ -127,8 +127,8 @@ class FollowMotion:
                     cruise_reason = "不认主直线巡航" if fraction == 1. else "前方空间有限，巡航减速"
             if cruise_cap < cap or (cruise_cap == cap and battery_limit >= cfg.max_speed_mps):
                 cap, reason = cruise_cap, cruise_reason
-        elif not cfg.braking_verified and cap > cfg.fallback_speed_mps:
-            cap, reason = cfg.fallback_speed_mps, "制动实测待完成"
+        if not cfg.braking_verified and cap >= cfg.forward_ceiling_mps:
+            cap, reason = cfg.forward_ceiling_mps, "制动实测待完成"
         if distance is None:
             cap, reason = min(cap, cfg.fallback_speed_mps), "雷达关联待确认，画面辅助"
         else:

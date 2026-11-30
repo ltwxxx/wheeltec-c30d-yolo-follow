@@ -67,13 +67,28 @@ for file in "${bridges[@]}"; do
 done
 sudo install -m 0644 ops/boot_health.py "$assets/boot_health.py"
 sudo install -m 0755 ops/robot-follow-boot.sh /usr/local/libexec/wheeltec-follow-boot
-cp ./*.py ./*.json "$runtime/"
+cp ./*.py ./*.json botsort_reid.yaml "$runtime/"
 mkdir -p "$runtime/templates" "$runtime/models" "$runtime/ops"
 cp templates/follow.html "$runtime/templates/"
 cp models/osnet_x0_25.onnx models/osnet_x0_25.json models/OSNET-LICENSE "$runtime/models/"
-cp ops/record_validation.py "$runtime/ops/"
+cp ops/record_validation.py ops/wheeltec-follow-edge.service "$runtime/ops/"
 cp SHA256SUMS "$runtime/release-$release.sha256"
 cp ops/wheeltec-follow-edge.service "$HOME/.config/systemd/user/wheeltec-follow-edge.service"
+python3 - <<'PY'
+import os
+import secrets
+from pathlib import Path
+
+directory = Path.home() / '.config' / 'wheeltec-follow'
+directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+try:
+    fd = os.open(directory / 'shutdown.key', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+except FileExistsError:
+    pass
+else:
+    with os.fdopen(fd, 'w') as stream:
+        stream.write(secrets.token_hex(24) + '\n')
+PY
 systemctl --user daemon-reload
 sudo systemctl start wheeltec-follow-boot.service
 ready=false
