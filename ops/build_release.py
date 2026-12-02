@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 from follow_settings import VERSION
 
 SOURCE_MODULES = (
+    'multimodal',
     'camera_viewer', 'follow_control', 'follow_actuator', 'follow_sensors',
     'follow_settings', 'follow_session', 'follow_motion', 'battery_state',
     'lidar_geometry', 'edge_detector', 'edge_tracking', 'edge_reid', 'runtime_paths',

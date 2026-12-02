@@ -3,6 +3,30 @@ import numpy as np
 from follow_settings import SETTINGS
 
 
+def sector_clearances(scan, transform):
+    """Minimum distance outside the chassis turning circle in base_link, metres."""
+    ranges = np.asarray(scan.ranges, dtype=float)
+    angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
+    valid = np.isfinite(ranges) & (ranges >= scan.range_min) & (ranges <= scan.range_max)
+    directions = np.column_stack((np.cos(angles[valid]), np.sin(angles[valid]), np.zeros(valid.sum())))
+    q, t = transform.rotation, transform.translation
+    axis = np.array([q.x, q.y, q.z])
+    directions += 2 * np.cross(axis, np.cross(axis, directions) + q.w * directions)
+    ends = directions[:, :2] * ranges[valid, None] + [t.x, t.y]
+    # 0.20 m encloses the factory mini_mec footprint about base_link (13.15 x 11.6 cm half extents).
+    clearance = np.hypot(ends[:, 0], ends[:, 1]) - .20
+    def bins(xy):
+        return ((np.degrees(np.arctan2(xy[:, 1], xy[:, 0])) + 45) % 360 // 5).astype(int)
+    ray_bins, hit_bins = bins(directions), bins(ends)
+    result = {}
+    for i, name in enumerate(('front', 'left', 'rear', 'right')):
+        selected = clearance[hit_bins // 18 == i]
+        covered = len(np.unique(ray_bins[ray_bins // 18 == i]))
+        result[name] = {'clearance_m': round(float(selected.min()), 3) if len(selected) else None,
+                        'covered_bins': covered, 'total_bins': 18}
+    return result
+
+
 def summarize_points(points, beam_indices, fx, fy, cx, cy):
     """Keep adjacent beams together; split spatial discontinuities, including leg gaps."""
     if not len(points):

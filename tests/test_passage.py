@@ -1,0 +1,157 @@
+import math
+from types import SimpleNamespace as Obj
+
+import pytest
+
+from lidar_geometry import sector_clearances
+from multimodal import Passage
+import importlib.util
+from pathlib import Path
+
+
+def make_session(execute=True):
+    p = Passage()
+    p.beat('worker', 10.)
+    p.start('室内通行', execute, 10.)
+    p.frame = dict(captured_at=10.05, scan_at=10.05, observation_id='one',
+                   sectors={side: {'covered_bins': 18, 'clearance_m': .8}
+                            for side in ('front', 'left', 'right', 'rear')})
+    p.observe(10.06)
+    data = dict(session_id=p.id, worker='worker', seq=1, observation_id='one', action='forward')
+    health = dict(ready=True, available_forward_mps=.07, odometry=dict(age_s=.02, pose=(0., 0., 0.)))
+    return p, data, health
+
+
+def test_scan_is_in_base_frame_and_coverage_does_not_count_missing_beams():
+    ranges = [1.]*360
+    ranges[0] = .25
+    for i in range(90, 111):
+        ranges[i] = math.inf
+    scan = Obj(ranges=ranges, angle_min=0., angle_increment=math.tau/360, range_min=.02, range_max=12.)
+    # 180 degree yaw moves the short beam to the rear and the missing rays to the right.
+    tf = Obj(rotation=Obj(x=0., y=0., z=1., w=0.), translation=Obj(x=.03, y=0., z=0.))
+    sectors = sector_clearances(scan, tf)
+    assert sectors['rear']['clearance_m'] == pytest.approx(.02)
+    assert sectors['front']['covered_bins'] == 18
+    assert sectors['right']['covered_bins'] < 18
+
+
+@pytest.mark.parametrize('action', ['forward', 'left', 'right'])
+def test_observe_only_never_outputs_motion(action):
+    p, d, h = make_session(False)
+    p.decide(dict(d, action=action), 10.07)
+    assert p.suggestion == action and p.velocity(10.08, h) == (0., 0.)
+
+
+@pytest.mark.parametrize('fault', ['heartbeat', 'stale_scan', 'incomplete', 'obstacle', 'stop', 'old_seq',
+                                   'odom', 'distance', 'angle', 'power', 'inference_error'])
+def test_step_fails_closed(fault):
+    p, d, h = make_session()
+    p.decide(dict(d, action='right'), 10.07)
+    assert p.velocity(10.08, h) == (0., -.10)
+    now = 10.10
+    if fault == 'heartbeat':
+        now = 10.25
+    elif fault == 'stale_scan':
+        p.frame['scan_at'] -= .4
+    elif fault == 'incomplete':
+        p.frame['sectors']['rear']['covered_bins'] = 17
+    elif fault == 'obstacle':
+        p.frame['sectors']['left']['clearance_m'] = .01
+    elif fault == 'stop':
+        p.stop(now, '人工停止')
+    elif fault == 'old_seq':
+        with pytest.raises(ValueError):
+            p.decide(d, now)
+    elif fault == 'odom':
+        h['odometry']['age_s'] = .3
+    elif fault == 'power':
+        h['available_forward_mps'] = 0.
+    elif fault == 'distance':
+        h['odometry']['pose'] = (.04, 0., 0.)
+    elif fault == 'angle':
+        h['odometry']['pose'] = (0., 0., .14)
+    else:
+        p.decide(dict(d, seq=2, inference_ok=False), now)
+    assert p.velocity(now, h) == (0., 0.)
+
+
+def test_reconnect_expires_old_session_and_predictions():
+    p, d, _ = make_session()
+    p.beat('worker', 10.4)
+    assert p.id is None
+    p.start('new', True, 10.41)
+    with pytest.raises(ValueError):
+        p.decide(d, 10.42)
+    assert p.action == 'stop'
+
+
+def test_model_stall_finishes_one_step_and_requires_new_observation():
+    p, d, h = make_session()
+    p.decide(d, 10.07)
+    assert p.velocity(10.08, h) == (.04, 0.)
+    for t in [10.2, 10.4, 10.6, 10.71]:
+        p.beat('worker', t)
+        p.frame.update(captured_at=t, scan_at=t)
+        velocity = p.velocity(t, h)
+    assert velocity == (0., 0.)
+    with pytest.raises(ValueError):
+        p.decide(dict(d, seq=2), 10.72)
+
+
+@pytest.fixture
+def gpu_module():
+    path = Path(__file__).resolve().parents[1]/'ops'/'gpu_passage.py'
+    spec = importlib.util.spec_from_file_location('passage_worker_test', path)
+    worker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(worker)
+    return worker
+
+
+def test_brief_heartbeat_outage_discards_pending_work_before_robot_deadline(gpu_module, monkeypatch, tmp_path):
+    key = tmp_path / 'gpu.key'
+    key.write_text('test')
+    monkeypatch.setattr(gpu_module, 'KEY_FILE', key)
+    client = gpu_module.Worker()
+    p, pending, health = make_session()
+    client.worker = p.worker
+    client.session = p.id
+    client.latest = p.observe(10.07)
+    calls = []
+
+    def post(name, data, timeout):
+        calls.append(client.worker)
+        if len(calls) == 1:
+            raise TimeoutError()
+        assert client.latest is None and client.session is None
+        p.beat(client.worker, 10.12)
+        return {'session_id': p.id}
+
+    def end_after_reconnect(_):
+        if len(calls) == 2:
+            raise StopIteration()
+
+    monkeypatch.setattr(client, 'post', post)
+    monkeypatch.setattr(gpu_module.time, 'sleep', end_after_reconnect)
+    with pytest.raises(StopIteration):
+        client.heartbeat()
+    assert calls[0] != calls[1] and p.id is None
+    with pytest.raises(ValueError):
+        p.decide(pending, 10.13)
+    assert p.velocity(10.14, health) == (0., 0.)
+
+
+def test_decode_schema_and_robot_veto_share_observed_clearance(monkeypatch, gpu_module):
+    p,d,h = make_session()
+    p.frame.update(jpeg='jpeg')
+    p.frame['sectors']['left']['covered_bins'] = 12
+    f = p.observe(10.065)
+    assert f['allowed_actions'] == ['stop']
+    def bad_reply(url, data, timeout):
+        assert data['response_format']['json_schema']['schema']['properties']['action']['enum'] == ['stop']
+        return {'choices':[{'message':{'content':'{"action":"forward"}'}}]}
+    monkeypatch.setattr(gpu_module, 'request', bad_reply)
+    with pytest.raises(ValueError):
+        gpu_module.infer(f)
+    p.decide(d, 10.07)
+    assert p.velocity(10.08,h) == (0.,0.)

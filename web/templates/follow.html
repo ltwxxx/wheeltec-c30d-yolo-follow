@@ -220,7 +220,16 @@
         <button type="button" id="start-unlocked" disabled>启动不认主跟随</button>
         {% endif %}
         <button type="button" id="detection-toggle" disabled>开启人物识别</button>
-        {% if edge %}<button type="button" id="shutdown-host">关闭车载主机</button>
+        {% if edge %}<section aria-label="多模态通行">
+          <h2>多模态通行</h2>
+          <label for="passage-task">给 3090 的任务</label>
+          <textarea id="passage-task" rows="2" maxlength="300" style="width:100%;box-sizing:border-box">前方空旷就缓慢前进，遇到箱子朝有空间的一侧转。</textarea>
+          <button type="button" id="passage-watch">开始只观察</button>
+          <button type="button" id="passage-drive" hidden>启动短程通行</button>
+          <p id="passage-status" aria-live="polite"></p>
+          <p id="passage-range"></p>
+        </section>
+        <button type="button" id="shutdown-host">关闭车载主机</button>
         <dialog id="shutdown-dialog">
           <form method="dialog">
             <label for="shutdown-key">车端关机授权码</label>
@@ -414,7 +423,27 @@
       const trialSelected = trial?.checked === true;
       const trialBlocked = s?.sensors.trial_block_reason;
       const automatic = useAutoTarget();
-      const running = s?.follow.automatic || s?.follow.target != null;
+      const psg = s?.passage;
+      const running = s?.follow.automatic || s?.follow.target != null || Boolean(psg?.session_id);
+      if (get('passage-watch')) {
+        const names = {stop:'停车',forward:'前进',left:'左转',right:'右转'};
+        const sent = s?.actuator?.sent;
+        const actual = !sent ? '—' : sent.forward_mps > 0 ? '前进' :
+          sent.turn_rad_s > 0 ? '左转' : sent.turn_rad_s < 0 ? '右转' : '停车';
+        get('passage-watch').disabled = !psg?.online || running || pendingActions > 0;
+        get('passage-drive').hidden = !s?.passage_commissioned;
+        get('passage-drive').disabled = get('passage-watch').disabled;
+        get('passage-status').textContent = psg ? [
+          psg.online ? '3090 在线' : '等待电脑', psg.reason,
+          '模型建议 ' + (psg.latency.total_ms != null ? names[psg.suggestion] : '—'),
+          '底盘指令 ' + actual, '推理 ' + (psg.latency.infer_ms ?? '—') + ' ms',
+          '取帧 ' + (psg.latency.fetch_ms ?? '—') + ' ms', '回传往返 ' + (psg.reply_ms ?? '—') + ' ms',
+          '总延迟 ' + (psg.latency.total_ms ?? '—') + ' ms'].join(' · ') : '正在连接';
+        get('passage-range').textContent = [['前','front'],['左','left'],['右','right'],['后','rear']].map(([name,key]) => {
+          const sector = psg?.sectors?.[key];
+          return name + ' ' + (sector?.clearance_m != null ? sector.clearance_m.toFixed(2) + ' m' : '—');
+        }).join(' · ');
+      }
       const selectedMissing = Boolean(s && !automatic && target.value && !s.ids.includes(Number(target.value)));
       const targetHint = get('target-hint');
       targetHint.hidden = !selectedMissing || running;
@@ -437,7 +466,7 @@
         startUnlocked.disabled = pendingActions > 0 || !s?.enabled || s.view_only || running ||
           !s.control_ready || trialSelected;
       }
-      stop.textContent = s?.follow.unlocked ? '停止不认主跟随' : '停止跟随';
+      stop.textContent = psg?.session_id ? '停止多模态通行' : s?.follow.unlocked ? '停止不认主跟随' : '停止跟随';
       detection.disabled = pendingActions > 0 || !s || s.follow.unlocked;
       detection.textContent = s?.enabled ? '关闭人物识别' : '开启人物识别';
     }
@@ -506,6 +535,11 @@
       target: 'unlocked', seq: nextFollowSequence(), start_status: pageState?.start_status
     }));
     stop.addEventListener('click', () => send('/follow', {target: null, seq: nextFollowSequence()}));
+    for (const [id, execute] of [['passage-watch', false], ['passage-drive', true]]) {
+      get(id)?.addEventListener('click', () => send('/passage/start', {
+        task:get('passage-task').value, execute, start_status:pageState?.start_status
+      }));
+    }
     get('shutdown-host')?.addEventListener('click', () => {
       const dialog = get('shutdown-dialog');
       dialog.returnValue = 'cancel';

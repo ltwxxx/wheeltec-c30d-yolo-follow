@@ -337,6 +337,26 @@ def test_other_page_can_stop_and_origin_is_restricted(viewer):
     assert client.post('/follow', json={'target': None}, headers={'Origin': 'https://unrelated.example'}).status_code == 403
 
 
+def test_passage_api_interlocks_and_shared_stop(viewer, tmp_path):
+    client = viewer.app.test_client()
+    worker = 'a'*32
+    viewer.GPU_KEY_FILE = tmp_path/'gpu.key'
+    viewer.GPU_KEY_FILE.write_text('g'*48)
+    key = {'X-GPU-Key':'g'*48}
+    assert client.post('/passage/heartbeat', json={'worker':worker}).status_code == 403
+    assert client.post('/passage/heartbeat', json={'worker':worker}, headers=key).status_code == 200
+    payload = dict(task='通行', execute=True, start_status=client.get('/status').json['start_status'])
+    assert client.post('/passage/start', json=payload).status_code == 409
+    payload['execute'] = False
+    assert client.post('/passage/start', json=payload).status_code == 200
+    page = client.get('/status').json
+    assert client.post('/follow', json=dict(target='unlocked', seq=1, start_status=page['start_status']),
+                       headers={'X-Follow-Page':'b'*36}).status_code == 409
+    assert client.post('/follow', json=dict(target=None)).status_code == 200
+    assert not client.get('/status').json['passage']['session_id']
+    assert client.post('/passage/start', json=payload).status_code == 409
+
+
 def test_shutdown_requires_confirmation_and_does_not_run_on_invalid_request(viewer, monkeypatch):
     monkeypatch.setattr(viewer.subprocess, 'run', lambda *a, **kw: pytest.fail('must not shut down'))
     assert viewer.app.test_client().post('/shutdown', json={}).status_code == 400

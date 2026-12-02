@@ -19,7 +19,9 @@ expected_version=$(python3 -c 'from follow_settings import VERSION; print(VERSIO
 bash -n ops/robot-follow-boot.sh
 curl -fsS http://127.0.0.1:18769/status | python3 -c '
 import json,sys
-d=json.load(sys.stdin)["follow"]
+state=json.load(sys.stdin)
+assert not (state.get("passage") or {}).get("session_id"), "Stop the multimodal session before deploying"
+d=state["follow"]
 assert not d["automatic"] and d["target"] is None and not d["unlocked"], "Follow is active; stop it before deploying"
 assert d["forward_mps"]==0 and d["turn_rad_s"]==0
 '
@@ -81,11 +83,11 @@ from pathlib import Path
 
 directory = Path.home() / '.config' / 'wheeltec-follow'
 directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-try:
-    fd = os.open(directory / 'shutdown.key', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-except FileExistsError:
-    pass
-else:
+for name in ('shutdown.key', 'gpu.key'):
+    try:
+        fd = os.open(directory / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        continue
     with os.fdopen(fd, 'w') as stream:
         stream.write(secrets.token_hex(24) + '\n')
 PY

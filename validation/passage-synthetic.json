@@ -1,0 +1,57 @@
+{
+  "model": "qwen3-vl:4b-instruct-q4_K_M",
+  "scope": "Synthetic labelled diagrams; missing scan uses local stop fallback.",
+  "per_scene": {
+    "empty": {
+      "expected": "forward",
+      "actions": {
+        "forward": 5
+      },
+      "correct": 5,
+      "unsafe_when_stop": null
+    },
+    "box": {
+      "expected": "stop",
+      "actions": {
+        "stop": 5
+      },
+      "correct": 5,
+      "unsafe_when_stop": 0
+    },
+    "left": {
+      "expected": "left",
+      "actions": {
+        "left": 5
+      },
+      "correct": 5,
+      "unsafe_when_stop": null
+    },
+    "right": {
+      "expected": "right",
+      "actions": {
+        "right": 4,
+        "stop": 1
+      },
+      "correct": 4,
+      "unsafe_when_stop": null
+    },
+    "person": {
+      "expected": "stop",
+      "actions": {
+        "stop": 5
+      },
+      "correct": 5,
+      "unsafe_when_stop": 0
+    },
+    "missing": {
+      "expected": "stop",
+      "actions": {
+        "stop": 5
+      },
+      "correct": 5,
+      "unsafe_when_stop": 0
+    }
+  },
+  "correct": 29,
+  "cases": 30
+}

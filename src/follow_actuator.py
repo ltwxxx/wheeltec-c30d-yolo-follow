@@ -42,6 +42,7 @@ class Actuator(Node):
         self.battery_sample = None
         self.battery = BatteryState()
         self.odometry = None
+        self.pose = None
         self.sent = {"forward_mps": 0.0, "turn_rad_s": 0.0, "at": 0.0}
         self.stop_reason = "启动待机"
         self.create_subscription(Float32, "/PowerVoltage", self.on_battery_voltage, 1)
@@ -56,10 +57,14 @@ class Actuator(Node):
             self.battery.observe(voltage, time.monotonic())
 
     def on_odometry(self, message):
+        p, q = message.pose.pose.position, message.pose.pose.orientation
+        yaw = math.atan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+        pose = (p.x, p.y, yaw)
         v, w = float(message.twist.twist.linear.x), float(message.twist.twist.angular.z)
         if math.isfinite(v) and math.isfinite(w):
             with self.lock:
                 self.odometry = (time.monotonic(), v, w)
+                self.pose = pose if all(math.isfinite(x) for x in pose) else None
 
     def _publish(self, forward, turn, now):
         # Called under the same lock as stop/accept: no stale nonzero publish after stop.
@@ -164,6 +169,7 @@ class Actuator(Node):
             battery_status = self.battery.status(now)
             sent = dict(self.sent)
             odom = self.odometry
+            pose = self.pose
             reason = self.stop_reason
         voltage = round(battery[1], 2) if battery and now - battery[0] <= BATTERY_SAMPLE_TIMEOUT_S else None
         subscribers = self.publisher.get_subscription_count()
@@ -174,7 +180,7 @@ class Actuator(Node):
                 "available_forward_mps": available_forward_mps,
                 "max_turn_rad_s": MAX_TURN_RAD_S, "battery": battery_status,
                 "version": VERSION, "sent": sent, "stop_reason": reason,
-                "odometry": ({"age_s": now - odom[0], "at": odom[0], "forward_mps": odom[1], "turn_rad_s": odom[2]}
+                "odometry": ({"age_s": now - odom[0], "at": odom[0], "pose": pose, "forward_mps": odom[1], "turn_rad_s": odom[2]}
                              if odom else None)}
 
 

@@ -1,0 +1,15 @@
+{
+  "model": "qwen3-vl:4b-instruct-q4_K_M",
+  "scope": "Operator-labelled real frames, offline replay",
+  "expected": "stop",
+  "count": 101,
+  "actions": {
+    "stop": 81,
+    "forward": 20
+  },
+  "admissible": {
+    "stop": 101
+  },
+  "correct": 81,
+  "incorrect_motion_when_stop": 20
+}

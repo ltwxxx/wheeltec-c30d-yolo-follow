@@ -10,6 +10,7 @@ import secrets
 import subprocess
 from collections import deque
 from follow_session import FollowSession
+from multimodal import Passage
 from follow_settings import SETTINGS, VERSION
 from runtime_paths import RESOURCE_ROOT, TEMPLATES_DIR, config_path
 import threading
@@ -48,6 +49,7 @@ motion_lock = threading.Lock()
 state = {'enabled': bool(EDGE_MODEL), 'status': '正在连接相机', 'frame': None,
          'ids': [], 'generation': 0, 'detect_ms': None}
 session = FollowSession()
+passage = Passage()
 follow = session.data
 performance = deque(maxlen=600)
 control_performance = deque(maxlen=600)
@@ -71,6 +73,8 @@ EDGE_PREVIEW_PERIOD_S = 0.25
 # Public restart marker for idempotent starts, never an authorization credential.
 BOOT_MARKER = secrets.token_hex(8)
 SHUTDOWN_KEY_FILE = Path.home() / '.config' / 'wheeltec-follow' / 'shutdown.key'
+GPU_KEY_FILE = SHUTDOWN_KEY_FILE.with_name('gpu.key')
+PASSAGE_COMMISSIONED = SETTINGS.calibrated and os.getenv('WHEELTEC_PASSAGE_COMMISSIONED') == '1'
 command_ready = threading.Condition(lock)
 pending_command = None
 arm_id = None
@@ -133,7 +137,7 @@ def refresh_health():
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             with lock:
                 control_link.update(ready=False, error=f'底盘控制桥不可用：{exc}')
-        time.sleep(.5)
+        time.sleep(.06 if passage.execute else .5)
 
 
 def plan_tick(now):
@@ -151,8 +155,16 @@ def plan_tick(now):
             session._wait('fault_paused', '控制计算异常，等待有效传感器数据', now)
         if not VIEW_ONLY:
             # Single latest plan: network stalls cannot build a backlog of motion.
-            pending_command = (now, start_generation, observation_time,
-                               follow['forward_mps'], follow['turn_rad_s'])
+            if passage.id:
+                try:
+                    forward, turn = passage.velocity(now, health_view(now))
+                except Exception:
+                    passage.stop(now, '多模态控制计算异常')
+                    forward = turn = 0.
+                frame_at = (passage.frame or {}).get('captured_at', 0.)
+            else:
+                forward, turn, frame_at = follow['forward_mps'], follow['turn_rad_s'], observation_time
+            pending_command = (now, start_generation, frame_at, forward, turn)
             command_ready.notify()
 
 
@@ -175,10 +187,13 @@ def send_latest_command():
             if generation != start_generation:
                 return
             now = time.monotonic()
-            active = bool(session.armed and (forward or turn) and now - tick < .10
+            armed = session.armed or bool(passage.id and passage.execute)
+            if passage.id and (passage.action == 'stop' or now >= passage.until):
+                forward = turn = 0.
+            active = bool(armed and (forward or turn) and now - tick < .10
                           and now - frame_at <= FRAME_TIMEOUT and health_view(now)['ready'])
             payload = {'active': active}
-            if session.armed and 'bridge_time' in control_link:
+            if armed and 'bridge_time' in control_link:
                 # Estimate the bridge monotonic timestamp conservatively from its last reply.
                 plan_at = control_link['bridge_time'] + (tick - control_link['health_at'])
                 payload.update(arm_id=arm_id, plan_at=plan_at)
@@ -237,6 +252,7 @@ def disconnect(reason):
         capture_epoch += 1
         with lock:
             state.update(status=reason, frame=None, ids=[])
+            passage.frame = None
             observations.clear()
             observation_sensors = None
             observations_changed.notify_all()
@@ -259,6 +275,8 @@ def capture():
                 stamp, image, captured_at, sensors = packet
                 publish_frame(image, captured_at, sensors)
                 with lock:
+                    passage.frame = dict(observation_id=str(stamp), captured_at=captured_at,
+                                         scan_at=sensors.scan_at, sectors=sensors.sectors, jpeg=sensors.jpeg)
                     state['capture_fetch_ms'] = round((time.monotonic() - tick) * 1000, 1)
                     state['capture_age_ms'] = round((time.monotonic() - captured_at) * 1000, 1)
                 last_stamp = stamp
@@ -401,6 +419,8 @@ def detection():
     if not isinstance(data, dict) or type(data.get('enabled')) is not bool:
         return {'error': 'invalid request'}, 400
     with motion_lock, lock:
+        if passage.id:
+            return {'error': '请先停止多模态会话'}, 409
         if follow['unlocked'] and not data['enabled']:
             return {'error': '请先点击停止不认主跟随'}, 409
         if state['enabled'] != data['enabled']:
@@ -433,6 +453,7 @@ def set_follow():
         if target is None:
             with lock:
                 start_generation += 1
+                passage.stop(time.monotonic(), '人工停止')
                 if len(owner) == 36 and type(seq) is int:
                     page_actions[owner] = max(seq, page_actions.get(owner, 0))
                 session.stop(time.monotonic())
@@ -461,7 +482,7 @@ def set_follow():
                     and snapshot[0] == BOOT_MARKER and snapshot[2] == start_generation
                     and type(snapshot[1]) in (int, float) and now - 2.5 <= snapshot[1] <= now):
                 return {'error': '页面状态已更新，请等待刷新后重试'}, 409
-            if session.armed:
+            if session.armed or passage.id:
                 return {'error': '请先停止当前跟随'}, 409
             if not state['enabled'] or not health_view(now)['ready']:
                 return {'error': '请等待识别和底盘就绪'}, 503
@@ -508,6 +529,7 @@ def shutdown_host():
             if shutting_down:
                 return {'error': '关机已在进行中'}, 409
             shutting_down = True
+            passage.stop(time.monotonic(), '准备关闭车载主机')
             start_generation += 1
             session.stop(time.monotonic(), '准备关闭车载主机')
         try:
@@ -568,7 +590,7 @@ def healthz():
                 'detection_enabled': state['enabled'],
                 'inference_age_s': now - performance[-1][0] if performance else None,
                 'control_age_s': now - state.get('control_tick_at', 0),
-                'idle': not session.armed, 'session_id': follow['session_id']}
+                'idle': not session.armed and not passage.id, 'session_id': passage.id or follow['session_id']}
 
 
 @app.get('/status')
@@ -597,6 +619,7 @@ def status():
                        actuator={'sent': control_link.get('sent'), 'odometry': health_view(now).get('odometry')},
                        video=state['frame'] is not None, view_only=VIEW_ONLY,
                        backend='robot' if EDGE_MODEL else 'wsl', detect_ms=state['detect_ms'], version=VERSION,
+                       passage=passage.status(now), passage_commissioned=PASSAGE_COMMISSIONED,
                        performance={'fps': round(fps, 2), 'latency_p95_ms': round(latencies[min(len(latencies)-1, int(len(latencies)*.95))], 1) if latencies else None,
                                     'control_jitter_ms': state.get('control_jitter_ms'),
                                     'capture_fetch_ms': state.get('capture_fetch_ms'), 'capture_age_ms': state.get('capture_age_ms'),
@@ -605,6 +628,74 @@ def status():
                        reid=state.get('reid', {}), calibration={'geometry': SETTINGS.geometry_verified,
                            'braking': SETTINGS.braking_verified, 'basis': '原厂模型，安装位置未改动'},
                        events=list(session.events)[-10:], start_status=[BOOT_MARKER, now, start_generation])
+
+
+@app.post('/passage/start')
+def start_passage():
+    global arm_id, start_generation
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {'error': '任务无效'}, 400
+    task, execute = data.get('task'), data.get('execute')
+    if not isinstance(task, str) or not 1 <= len(task.strip()) <= 300 or type(execute) is not bool:
+        return {'error': '请输入 1～300 字的任务'}, 400
+    with motion_lock:
+        with lock:
+            now = time.monotonic()
+            mark = data.get('start_status')
+            if not (isinstance(mark, list) and len(mark) == 3 and mark[0] == BOOT_MARKER
+                    and mark[2] == start_generation and type(mark[1]) in (float, int) and now-2.5 <= mark[1] <= now):
+                return {'error': '页面状态已更新'}, 409
+            if not EDGE_MODEL or VIEW_ONLY or shutting_down or session.armed or passage.id:
+                return {'error': '请先停止已有会话'}, 409
+            if execute and not (PASSAGE_COMMISSIONED and health_view(now)['ready']):
+                return {'error': '实车停车验收或底盘就绪检查尚未通过'}, 409
+        try:
+            lease = actuator_request('POST', '/arm', {})['arm_id'] if execute else None
+            with lock:
+                passage.start(task.strip(), execute, time.monotonic())
+                arm_id = lease
+                start_generation += 1
+                return passage.status(time.monotonic())
+        except (KeyError, ValueError, RuntimeError, HTTPException, OSError) as exc:
+            return {'error': str(exc)}, 409
+
+
+@app.get('/passage/observation')
+def passage_observation():
+    with lock:
+        try:
+            return passage.observe(time.monotonic())
+        except ValueError as exc:
+            return {'error': str(exc)}, 503
+
+
+@app.post('/passage/<operation>')
+def passage_worker(operation):
+    if operation not in ('heartbeat', 'decision'):
+        return {}, 404
+    try:
+        key = GPU_KEY_FILE.read_bytes().strip()
+    except OSError:
+        return {'error': '电脑凭据未配置'}, 503
+    if len(key) < 32 or not secrets.compare_digest(key, request.headers.get('X-GPU-Key', '').encode()):
+        return {'error': '电脑身份校验失败'}, 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('worker'), str) or len(data['worker']) != 32:
+        return {'error': '电脑会话无效'}, 400
+    with lock:
+        now = time.monotonic()
+        if operation == 'heartbeat':
+            passage.beat(data['worker'], now)
+            rtt = data.get('reply_ms')
+            if type(rtt) in (int, float) and 0 <= rtt < 60000:
+                passage.reply_ms = round(rtt, 1)
+        else:
+            try:
+                passage.decide(data, now)
+            except (ValueError, TypeError) as exc:
+                return {'error': str(exc)}, 409
+        return {'session_id': passage.id, 'reason': passage.reason, 'latency': passage.latency}
 
 
 @app.get('/video')
