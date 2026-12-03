@@ -141,6 +141,26 @@ def test_brief_heartbeat_outage_discards_pending_work_before_robot_deadline(gpu_
     assert p.velocity(10.14, health) == (0., 0.)
 
 
+def test_grounder_uses_a_new_frame_for_context_and_keeps_sessions_separate(gpu_module, monkeypatch):
+    calls = []
+    def locate(frame, label=''):
+        calls.append((frame['observation_id'], frame['task'], label))
+        return [[20, 30, 500, 700]] if label else []
+    monkeypatch.setattr(gpu_module, 'locate', locate)
+    monkeypatch.setattr(gpu_module, 'interpret_scene', lambda frame: '黑色办公椅')
+    grounder = gpu_module.SearchGrounder()
+    frame = dict(task='黑色凳子', session_id='a', static_search=True)
+    for i in range(2):
+        assert grounder.process(dict(frame, observation_id=i))['boxes'] == []
+    assert grounder.process(dict(frame, observation_id=2)) is None
+    assert grounder.process(dict(frame, observation_id=3))['interpretation'] == '黑色办公椅'
+    assert calls == [(0, '黑色凳子', ''), (1, '黑色凳子', ''), (3, '黑色凳子', '黑色办公椅')]
+    grounder.proposal = '旧的物品'
+    assert not grounder.process(dict(frame, session_id='b', observation_id=4))['interpretation']
+    for i in range(5, 9):
+        assert grounder.process(dict(frame, session_id='c', static_search=False, observation_id=i)) == {'boxes': []}
+
+
 def test_decode_schema_and_robot_veto_share_observed_clearance(monkeypatch, gpu_module):
     p,d,h = make_session()
     p.frame.update(jpeg='jpeg')

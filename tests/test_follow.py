@@ -338,6 +338,9 @@ def test_http_search_owns_its_analysis_photo_and_rejects_late_results(viewer, tm
     assert send('/passage/decision',dict(data,action='forward',seq=1)).status_code==409
     new=client.post('/search/refine',json={'session_id':sid,'query':'左侧纸箱'})
     assert new.status_code==200 and new.json['session_id']!=sid
+    changed=client.post('/search/refine',json={'session_id':new.json['session_id'],'query':'帮我找黑色凳子'})
+    assert changed.status_code==200 and changed.json['phase']=='waiting'
+    assert client.post('/search/refine',json={'session_id':sid,'query':'旧请求'}).status_code==409
     assert send('/passage/matches',data).status_code==409
     assert client.get(url).status_code==404
     assert client.post('/follow',json={'target':None}).status_code==200

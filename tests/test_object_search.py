@@ -62,6 +62,29 @@ def test_ambiguity_selection_refuses_old_choice_or_changed_target():
         s.apply('13', [BOX], 13.2, True)
 
 
+def test_semantic_candidate_requires_a_choice_and_fresh_confirming_photo():
+    s = ObjectSearch()
+    s.begin('run', '黑色凳子')
+    def result(t, boxes, name):
+        s.issue(dict(captured_at=t, observation_id=str(t), jpeg=str(t)), None)
+        s.apply(str(t), boxes, t + 0.4, True, name)
+
+    result(10, [BOX], '黑色办公椅')
+    assert s.phase == 'ambiguous' and not s.accepted_interpretation
+    assert s.status()['interpretation'] == '黑色办公椅' and s.photos['10'] == '10'
+    s.select('10', 0, 10.5)
+    assert s.accepted_interpretation == '黑色办公椅'
+    with pytest.raises(ValueError):
+        result(11, [BOX], '黑色背包')
+    result(12, [BOX], '黑色办公椅')
+    assert s.phase == 'confirmed'
+    result(13, [], '黑色办公椅')
+    result(14, [OTHER], '黑色办公椅')
+    assert s.phase == 'ambiguous'
+    s.begin('new', '水瓶')
+    assert not s.interpretation and not s.accepted_interpretation
+
+
 @pytest.mark.parametrize(
     'boxes', [[[0, 0, 1001, 20]], [[0, 0, 0, 0]], [[True, 1, 5, 10]], 'boxes', None, [BOX] * 9]
 )

@@ -120,6 +120,8 @@ class ObjectSearch:
         self.last_id = None
         self.anchor = None
         self.selected = False
+        self.interpretation = ''
+        self.accepted_interpretation = ''
         self.distance = self.source = self.latency = self.previous_distance = None
         self.reason = '等待新画面'
 
@@ -145,16 +147,22 @@ class ObjectSearch:
             raise ValueError('请在当前候选照片中选择')
         self.anchor = self.boxes[index]
         self.selected = True
+        self.accepted_interpretation = self.interpretation
         self.phase, self.reason = 'candidate', '已选择候选，等待新画面重新确认'
         self.issued.clear()
         self.last_at = now
         self.previous_distance = None
 
-    def apply(self, identifier, boxes, now, inference_ok):
+    def apply(self, identifier, boxes, now, inference_ok, interpretation=''):
         sample = self.issued.get(identifier) if isinstance(identifier, str) else None
         if not sample or sample.at <= self.last_at or now - sample.at > 2 or self.phase == 'ambiguous':
             raise ValueError('找物观测已失效')
         boxes = boxes_from_model(boxes)
+        if not isinstance(interpretation, str) or len(interpretation) > 100:
+            raise ValueError('视觉名称无效')
+        interpretation = interpretation.strip()
+        if inference_ok and self.accepted_interpretation and interpretation != self.accepted_interpretation:
+            raise ValueError('已选择的视觉名称发生变化')
         previous_at = self.last_at
         self.last_at, self.last_id = sample.at, identifier
         self.photo = sample.jpeg
@@ -162,6 +170,7 @@ class ObjectSearch:
         while len(self.photos) > 3:
             self.photos.popitem(last=False)
         self.boxes = boxes
+        self.interpretation = interpretation if boxes else self.accepted_interpretation
         self.distance = self.source = None
         self.latency = round((now - sample.at) * 1000)
         if not inference_ok or not boxes:
@@ -173,8 +182,10 @@ class ObjectSearch:
         candidates = boxes
         if self.selected and self.anchor:
             candidates = [box for box in boxes if overlap(self.anchor, box) >= 0.5]
-        if len(candidates) != 1:
+        if len(candidates) != 1 or (interpretation and not self.selected):
             self.phase, self.reason = 'ambiguous', '请点选目标，或补充描述'
+            if interpretation:
+                self.reason = '找到了可能符合你描述的物体，请点选对应的框或修改描述'
             self.anchor = self.previous_distance = None
             self.selected = False
             self.issued.clear()
@@ -224,6 +235,7 @@ class ObjectSearch:
         return dict(
             session_id=self.session,
             query=self.query,
+            interpretation=self.interpretation,
             phase=self.phase,
             reason=self.reason,
             observation_id=self.last_id,

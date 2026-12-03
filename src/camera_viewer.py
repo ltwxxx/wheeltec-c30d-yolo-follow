@@ -729,6 +729,8 @@ def passage_observation():
                 if patrol and not patrol.observing(time.monotonic()):
                     return {'error':'等待停稳观察'}, 409
                 frame['kind'] = 'search'
+                frame['static_search'] = not passage.execute
+                frame['accepted_interpretation'] = search.accepted_interpretation
                 if not search.issue(frame, latest_search_sensors):
                     return {'error': '等待选择候选'}, 409
             return frame
@@ -763,7 +765,11 @@ def passage_worker(operation):
                     or passage.worker != data['worker'] or now-passage.heartbeat > passage.link_timeout):
                 return {'error': '找物会话已失效'}, 409
             try:
-                search.apply(data.get('observation_id'), data.get('boxes'), now, data.get('inference_ok') is True)
+                interpretation = data.get('interpretation', '')
+                if passage.execute and interpretation:
+                    raise ValueError('巡搜仅接受原描述的结果')
+                search.apply(data.get('observation_id'), data.get('boxes'), now,
+                             data.get('inference_ok') is True, interpretation)
             except ValueError as exc:
                 return {'error': str(exc)}, 409
         elif search.active(passage.id):
@@ -804,7 +810,8 @@ def refine_search():
     global start_generation, patrol
     data = request.get_json(silent=True)
     with motion_lock, lock:
-        if (not isinstance(data, dict) or not search.active(passage.id) or search.phase != 'ambiguous'
+        if (not isinstance(data, dict) or not search.active(passage.id)
+                or (passage.execute and search.phase != 'ambiguous')
                 or data.get('session_id') != passage.id):
             return {'error': '当前无法修改描述'}, 409
         query = data.get('query')

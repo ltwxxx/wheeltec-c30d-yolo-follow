@@ -266,9 +266,10 @@
           </section>
           <section id="search-pane" aria-label="找物" hidden>
             <label class="field-label" for="search-query">寻找什么物体？</label>
-            <textarea id="search-query" rows="2" maxlength="300" placeholder="例如：蓝色椅子"></textarea>
+            <textarea id="search-query" rows="2" maxlength="300" placeholder="例如：帮我找右边那把黑色凳子"></textarea>
             <div class="launches"><button type="button" class="primary" id="search-start" disabled>开始静止找物</button><button type="button" id="search-patrol" hidden disabled>巡搜房间并靠近</button></div>
             <p class="notice" id="search-message">等待任务</p>
+            <p class="timing" id="search-interpretation" hidden></p>
             <div class="search-picture" id="search-picture" hidden></div>
             <p class="timing" id="search-reading"></p>
             <a href="/room">房间地图与禁入区</a>
@@ -632,10 +633,10 @@
       const search = s?.search;
       const query = get('search-query');
       const picture = get('search-picture');
-      query.readOnly = Boolean(search) && search.phase !== 'ambiguous';
+      query.readOnly = Boolean(search) && s?.passage?.execute && search.phase !== 'ambiguous';
       if (search && query.dataset.session !== search.session_id) query.value = search.query;
       query.dataset.session = search?.session_id || '';
-      const refine = search?.phase === 'ambiguous' && query.value.trim() !== search.query;
+      const refine = search && !query.readOnly && query.value.trim() !== search.query;
       get('search-start').textContent = refine ? '按新描述查找' : '开始静止找物';
       get('search-start').disabled = !s?.search_available || s?.view_only || (running && !refine) || !query.value.trim() || pendingActions > 0;
       get('search-patrol').hidden = !s?.search_commissioned;
@@ -645,6 +646,9 @@
       get('search-reading').textContent = search?.latency_ms == null ? '' :
         '判断耗时 ' + milliseconds(search.latency_ms) + (search.distance_m == null ? '' :
           ' · 车头净距 ' + formatted(search.distance_m, 2) + ' m · ' + ({depth:'对齐深度',lidar:'雷达',lidar_depth:'雷达与深度'}[search.source] || '未知'));
+      const interpretation = get('search-interpretation');
+      interpretation.hidden = !search?.interpretation;
+      interpretation.textContent = search?.interpretation ? '模型把「' + search.query + '」理解为「' + search.interpretation + '」' : '';
       const id = search?.observation_id;
       const key = id ? search.session_id + '/' + id + '/' + search.phase : '';
       if (picture.dataset.key === key) return;
@@ -679,6 +683,12 @@
       img.src = '/search/photo/' + encodeURIComponent(search.session_id) + '/' + encodeURIComponent(id);
     }
     get('search-query')?.addEventListener('input', updateButtons);
+    get('search-query')?.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        get('search-start').click();
+      }
+    });
     get('search-patrol')?.addEventListener('click', () => send('/search/start',{query:get('search-query').value.trim(), execute:true, start_status:pageState?.start_status}));
     get('search-start')?.addEventListener('click', () => {
       const query = get('search-query').value.trim();
