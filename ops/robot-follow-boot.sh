@@ -27,7 +27,7 @@ while true; do
         fi
     fi
 
-    for script in follow_sensors.py follow_actuator.py follow_settings.py follow_settings.json runtime_paths.py battery_state.py lidar_geometry.py; do
+    for script in follow_sensors.py follow_actuator.py follow_settings.py follow_settings.json runtime_paths.py battery_state.py lidar_geometry.py room_grid.py room_navigation.py; do
         if ! docker exec "$container" test -s "/tmp/$script"; then
             docker cp "$assets/$script" "$container:/tmp/$script"
         fi
@@ -50,6 +50,7 @@ while true; do
         /tmp/wheeltec-boot-sensors.log python3 -u /tmp/follow_sensors.py
     start_missing '^python3 -u /tmp/follow_actuator.py$' \
         /tmp/wheeltec-boot-actuator.log python3 -u /tmp/follow_actuator.py
+    start_missing '^python3 -u /tmp/room_navigation.py$' /tmp/wheeltec-room.log python3 -u /tmp/room_navigation.py
     timeout 25 python3 "$assets/boot_health.py" || true
     sleep 8
 done

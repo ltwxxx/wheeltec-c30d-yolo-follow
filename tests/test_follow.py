@@ -308,6 +308,42 @@ def viewer(monkeypatch, tmp_path):
     return viewer
 
 
+def test_http_search_owns_its_analysis_photo_and_rejects_late_results(viewer, tmp_path):
+    import base64
+    client = viewer.app.test_client()
+    key = 't'*48
+    worker = 'w'*32
+    viewer.GPU_KEY_FILE = tmp_path / 'gpu.key'
+    viewer.GPU_KEY_FILE.write_text(key)
+    auth = {'X-GPU-Key': key}
+    send = lambda path, payload: client.post(path, json=dict(payload, worker=worker), headers=auth)
+    send('/passage/heartbeat', {'supports_search':True})
+    mark = client.get('/status').json['start_status']
+    assert client.post('/search/start',json={'query':'纸箱','execute':True,'start_status':mark}).status_code==409
+    start = client.post('/search/start',json={'query':'纸箱','start_status':mark})
+    assert start.status_code==200
+    sid=start.json['session_id']
+    assert send('/passage/heartbeat', {'supports_search': True}).json['static_search'] is True
+    mark=client.get('/status').json['start_status']
+    assert client.post('/passage/start',json={'task':'走','execute':False,'start_status':mark}).status_code==409
+    viewer.passage.frame=dict(captured_at=viewer.time.monotonic(),scan_at=viewer.time.monotonic(),
+                              observation_id='original',jpeg=base64.b64encode(b'original jpeg').decode(),sectors={})
+    assert client.get('/passage/observation').json['kind']=='search'
+    viewer.passage.frame=dict(viewer.passage.frame,observation_id='later',jpeg='other')
+    data=dict(session_id=sid,observation_id='original',boxes=[[100,100,250,250],[500,200,680,500]],inference_ok=True)
+    assert send('/passage/matches',data).status_code==200
+    url='/search/photo/'+sid+'/original'
+    assert client.get(url).data==b'original jpeg'
+    assert client.get('/status').json['search']['phase']=='ambiguous'
+    assert send('/passage/decision',dict(data,action='forward',seq=1)).status_code==409
+    new=client.post('/search/refine',json={'session_id':sid,'query':'左侧纸箱'})
+    assert new.status_code==200 and new.json['session_id']!=sid
+    assert send('/passage/matches',data).status_code==409
+    assert client.get(url).status_code==404
+    assert client.post('/follow',json={'target':None}).status_code==200
+    assert client.get('/status').json['search'] is None
+
+
 def test_status_read_only_start_idempotent_and_stop_cancels_old_requests(viewer):
     client = viewer.app.test_client()
     headers = {'X-Follow-Page': 'a'*36}

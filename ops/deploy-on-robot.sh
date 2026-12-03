@@ -31,7 +31,7 @@ sudo tar -C /usr/local/share -cf "$backup/assets.tar" wheeltec-follow
 cp "$HOME/.config/systemd/user/wheeltec-follow-edge.service" "$backup/edge.service"
 sudo cp /usr/local/libexec/wheeltec-follow-boot "$backup/boot.sh"
 printf '%s\n' "$backup" > "$runtime/last-backup.txt"
-bridges=(follow_sensors.py follow_actuator.py follow_settings.py follow_settings.json runtime_paths.py battery_state.py lidar_geometry.py)
+bridges=(follow_sensors.py follow_actuator.py follow_settings.py follow_settings.json runtime_paths.py battery_state.py lidar_geometry.py room_grid.py room_navigation.py)
 
 stop_ros_container() {
     # Restart producers and consumers together so ROS can discover them afresh.
@@ -72,6 +72,7 @@ sudo install -m 0755 ops/robot-follow-boot.sh /usr/local/libexec/wheeltec-follow
 cp ./*.py ./*.json botsort_reid.yaml "$runtime/"
 mkdir -p "$runtime/templates" "$runtime/models" "$runtime/ops"
 cp templates/follow.html "$runtime/templates/"
+cp templates/room.html "$runtime/templates/"
 cp models/osnet_x0_25.onnx models/osnet_x0_25.json models/OSNET-LICENSE "$runtime/models/"
 cp ops/record_validation.py ops/wheeltec-follow-edge.service "$runtime/ops/"
 cp SHA256SUMS "$runtime/release-$release.sha256"
