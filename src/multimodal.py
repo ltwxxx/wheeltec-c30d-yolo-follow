@@ -9,6 +9,7 @@ ACTIONS = ('stop', 'forward', 'left', 'right')
 LINK_TIMEOUT = .24
 TRIAL_SPEED_MPS = .04
 TRIAL_SECONDS = .40
+TRIAL_STARTUP_SECONDS = 1.5
 
 
 def clearance_reason(action, sectors, *, trial=False):
@@ -39,7 +40,7 @@ def trial_clearance_reason(frame, now, speed):
         return '底盘速度无效'
     speed = max(TRIAL_SPEED_MPS, abs(speed))
     # Reserve a full pulse, scan age, watchdog and estimated braking travel.
-    needed = speed * (TRIAL_SECONDS + .35 + max(0., now - frame['scan_at']))
+    needed = speed * (TRIAL_STARTUP_SECONDS + TRIAL_SECONDS + .35 + max(0., now - frame['scan_at']))
     needed += speed**2 / (2 * SETTINGS.brake_deceleration_mps2)
     return '直行通道停车余量不足' if travel <= needed else ''
 
@@ -62,6 +63,8 @@ class Passage:
         self.latency = {}
         self.pose = None
         self.reply_ms = None
+        self.trial_motion_seen = False
+        self.trial_stop_at = self.trial_still_since = None
 
     @property
     def link_timeout(self):
@@ -89,6 +92,8 @@ class Passage:
         self.id = secrets.token_hex(12)
         self.task, self.execute, self.seq = task, execute, 0
         self.latency = {}
+        self.trial_motion_seen = False
+        self.trial_stop_at = self.trial_still_since = None
         self.suggestion = 'stop'
         self.issued.clear()
         self.finish_step(now, '等待新观测')
@@ -150,7 +155,7 @@ class Passage:
         pose = odom.get('pose')
         reason = ''
         if now >= self.until:
-            reason = '单步结束，等待新观测'
+            reason = '短测时间已到' if trial_speed is not None else '单步结束，等待新观测'
         elif (not health.get('ready') or not health.get('available_forward_mps')
               or odom.get('age_s', 1) > .2 or not pose):
             reason = '底盘反馈过期或电量受限'
@@ -160,8 +165,13 @@ class Passage:
             if trial_speed is None:
                 reason = clearance_reason(self.action, f.get('sectors'))
             else:
-                measured = abs(odom.get('forward_mps', math.nan))
-                reason = trial_clearance_reason(f, now, max(measured, trial_speed))
+                measured = odom.get('forward_mps', math.nan)
+                reason = trial_clearance_reason(f, now, max(abs(measured), trial_speed))
+                if measured < -.008 or measured > .14:
+                    reason = '底盘轮速方向或幅值异常'
+                if not reason and not self.trial_motion_seen and measured >= .008:
+                    self.trial_motion_seen = True
+                    self.until = min(now + TRIAL_SECONDS, self.until + TRIAL_SECONDS)
             if self.pose is None:
                 self.pose = pose
             dx, dy, yaw = (v-u for v,u in zip(pose, self.pose))
@@ -173,6 +183,34 @@ class Passage:
         if self.action == 'forward':
             return trial_speed if trial_speed is not None else .04, 0.
         return 0., .10 if self.action == 'left' else -.10
+
+    def settled_trial_result(self, now, health):
+        """Continue zero output while delayed encoder feedback and physical runout arrive."""
+        if self.trial_stop_at is None:
+            self.trial_stop_at = now
+            self.reason += '，已请求停车'
+        if now - self.trial_stop_at > 3.5:
+            return self.reason + '；停稳反馈未确认'
+        odo = health.get('odometry') or {}
+        pose, sample_at = odo.get('pose'), odo.get('at')
+        sent = health.get('sent') or {}
+        if not pose or sample_at is None or odo.get('age_s', 1) > .2 or not health.get('ready'):
+            self.trial_still_since = None
+            return None
+        v, w = odo['forward_mps'], odo['turn_rad_s']
+        self.trial_motion_seen |= v >= .008
+        if (health.get('active') or sent.get('forward_mps') != 0 or sent.get('turn_rad_s') != 0
+                or abs(v) >= .008 or abs(w) >= .02):
+            self.trial_still_since = None
+            return None
+        if self.trial_still_since is None:
+            self.trial_still_since = sample_at
+        if now - self.trial_stop_at < 1. or sample_at - self.trial_still_since < .5:
+            return None
+        x, y, yaw = self.pose
+        travel = (pose[0]-x) * math.cos(yaw) + (pose[1]-y) * math.sin(yaw)
+        outcome = f'里程计前进 {travel*100:.1f} 厘米，已停稳' if self.trial_motion_seen and travel >= .002 else '已停稳，未确认前进位移'
+        return self.reason + '；' + outcome
 
     def status(self, now):
         f = self.frame or {}

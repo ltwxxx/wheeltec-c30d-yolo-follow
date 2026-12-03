@@ -48,13 +48,56 @@ def test_lidar_trial_travel_uses_swept_circle_in_base_frame():
 def test_faster_trial_reserves_longer_stopping_travel():
     p, _, health = make_session()
     health['odometry']['forward_mps'] = 0.
-    p.frame['sectors']['front']['trial_forward_travel_m'] = .05
+    p.frame['sectors']['front']['trial_forward_travel_m'] = .12
     p.action, p.until = 'forward', 10.47
     assert p.velocity(10.08, health, trial_speed=.04) == (.04, 0.)
     assert p.velocity(10.08, health, trial_speed=.07) == (0., 0.)
     p.frame['sectors']['front']['trial_forward_travel_m'] = 1.
     p.action = 'forward'
     assert p.velocity(10.08, health, trial_speed=.07) == (.07, 0.)
+
+
+@pytest.mark.parametrize(('wheel_speed', 'displacement', 'deadline', 'reason'), [
+    (0., 0., 10.1, '短测时间已到'),
+    (-.02, 0., 11.5, '底盘轮速方向或幅值异常'),
+    (.15, 0., 11.5, '底盘轮速方向或幅值异常'),
+    (.05, .032, 11.5, '已达到单步里程计限值'),
+])
+def test_trial_stops_on_timeout_or_unexpected_feedback(wheel_speed, displacement, deadline, reason):
+    p, _, h = make_session()
+    h['odometry'].update(forward_mps=0., turn_rad_s=0.)
+    p.frame['sectors']['front']['trial_forward_travel_m'] = 1.
+    p.action, p.until = 'forward', deadline
+    assert p.velocity(10.08, h, trial_speed=.07) == (.07, 0.)
+    h['odometry'].update(forward_mps=wheel_speed, pose=(displacement, 0., 0.))
+    assert p.velocity(10.1, h, trial_speed=.07) == (0., 0.)
+    assert p.reason == reason
+    assert p.velocity(10.12, h, trial_speed=.07) == (0., 0.)
+
+
+def test_trial_settling_counts_late_motion_and_requires_distinct_feedback():
+    p, _, h = make_session()
+    p.pose = (0., 0., math.pi / 2)
+    p.finish_step(11.5, '短测时间已到')
+    h.update(active=False, sent={'forward_mps': 0., 'turn_rad_s': 0.})
+    odo = h['odometry']
+    odo.update(forward_mps=0., turn_rad_s=0., at=11.5)
+    assert p.settled_trial_result(11.5, h) is None
+    odo.update(forward_mps=.04, at=12.1)
+    assert p.settled_trial_result(12.1, h) is None
+    odo.update(forward_mps=0., at=12.4, pose=(.002, .072, math.pi / 2))
+    assert p.settled_trial_result(12.4, h) is None
+    assert p.settled_trial_result(12.95, h) is None
+    odo.update(at=12.95)
+    assert '里程计前进 7.2 厘米，已停稳' in p.settled_trial_result(12.95, h)
+
+
+def test_trial_reports_unconfirmed_stop_on_lost_feedback():
+    p, _, h = make_session()
+    p.finish_step(11.5, '短测时间已到')
+    h['odometry'] = None
+    assert p.settled_trial_result(11.5, h) is None
+    assert '停稳反馈未确认' in p.settled_trial_result(15.1, h)
 
 
 @pytest.mark.parametrize('side', ['front', 'left', 'right', 'rear'])

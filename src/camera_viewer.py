@@ -13,7 +13,7 @@ import struct
 import subprocess
 from collections import deque
 from follow_session import FollowSession
-from multimodal import Passage, TRIAL_SECONDS, TRIAL_SPEED_MPS, trial_clearance_reason
+from multimodal import Passage, TRIAL_SECONDS, TRIAL_STARTUP_SECONDS, TRIAL_SPEED_MPS, trial_clearance_reason
 from object_search import ObjectSearch
 from search_patrol import NavClient, Patrol, bridge as room_bridge, load_grid
 from follow_settings import SETTINGS, VERSION
@@ -189,11 +189,11 @@ def supervised_brake_step(mark, speed=TRIAL_SPEED_MPS):
                     control_link.update(health, ready=True, health_at=received, error='')
                 passage.start('现场低速制动短测', True, now)
                 arm_id, brake_trial_id, brake_trial_speed = lease, passage.id, speed
-                passage.action, passage.until, passage.pose = 'forward', now + TRIAL_SECONDS, tuple(odo['pose'])
+                passage.action, passage.until, passage.pose = 'forward', now + TRIAL_STARTUP_SECONDS, tuple(odo['pose'])
                 passage.reason = '现场低速制动短测'
                 start_generation += 1
                 health_wake.set()
-                return {'started': True}
+                return {'started': True, 'session_id': passage.id, 'max_seconds': TRIAL_STARTUP_SECONDS + TRIAL_SECONDS}
         except Exception:
             actuator_request('POST', '/stop', {})
             raise
@@ -256,12 +256,14 @@ def plan_tick(now):
                 try:
                     health = health_view(now)
                     if passage.id == brake_trial_id:
-                        reason = brake_trial_block(now, brake_trial_speed)
-                        if reason:
-                            passage.finish_step(now, reason)
+                        if passage.action != 'stop':
+                            reason = brake_trial_block(now, brake_trial_speed)
+                            if reason:
+                                passage.finish_step(now, reason)
                         forward, turn = passage.velocity(now, health, trial_speed=brake_trial_speed)
-                        if passage.action == 'stop':
-                            passage.stop(now, passage.reason)
+                        result = passage.settled_trial_result(now, health) if passage.id and passage.action == 'stop' else None
+                        if result:
+                            passage.stop(now, result)
                             start_generation += 1
                     elif patrol and search.active(passage.id) and passage.execute and now-passage.heartbeat <= passage.link_timeout:
                         person = bool(observations) or state.get('inference_error', True) or now-observation_time > FRAME_TIMEOUT

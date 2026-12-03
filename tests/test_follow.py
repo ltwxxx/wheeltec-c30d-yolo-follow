@@ -376,12 +376,28 @@ def test_supervised_step_expires_and_rejects_model_decisions_and_replays(viewer,
     assert client.post('/passage/decision',json=payload,headers={'X-GPU-Key':'x'*48}).status_code == 409
     viewer.plan_tick(100.02)
     assert viewer.pending_command[-2:] == (.04,0.)
-    now[0]=100.41
+    now[0]=100.90
+    viewer.observation_time=now[0]
+    viewer.passage.frame.update(captured_at=now[0],scan_at=now[0])
+    viewer.passage.heartbeat=now[0]
+    viewer.control_link['health_at']=now[0]
+    viewer.control_link['odometry']['forward_mps']=.03
+    viewer.plan_tick(now[0])
+    assert viewer.pending_command[-2:] == (.04,0.) and viewer.passage.until == pytest.approx(101.30)
+    now[0]=101.31
     viewer.observation_time=now[0]
     viewer.passage.frame.update(captured_at=now[0],scan_at=now[0])
     viewer.passage.heartbeat=now[0]
     viewer.plan_tick(now[0])
+    assert viewer.passage.id and viewer.pending_command[-2:] == (0.,0.)
+    for stamp in (101.5, 102.4):
+        now[0]=stamp
+        viewer.control_link.update(health_at=stamp, sent={'forward_mps':0,'turn_rad_s':0})
+        viewer.control_link['odometry'].update(forward_mps=0., at=stamp, pose=[.027,0,0])
+        viewer.passage.heartbeat=stamp
+        viewer.plan_tick(stamp)
     assert viewer.passage.id is None and viewer.pending_command[-2:] == (0.,0.)
+    assert '2.7 厘米' in viewer.passage.reason
     with pytest.raises(ValueError):
         viewer.supervised_brake_step(mark)
 

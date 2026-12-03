@@ -36,27 +36,40 @@ def main():
     start = time.monotonic()
     commands, odometry = {}, {}
     quiet_since = None
-    while time.monotonic() - start < 2:
+    max_seconds = reply.get('max_seconds', .4)
+    session_id = reply.get('session_id')
+    while time.monotonic() - start < max_seconds + 4:
         h = read(18768, 'health')
         cmd, odo = h['sent'], h['odometry']
         commands[cmd['at']] = cmd['forward_mps']
         odometry[odo['at']] = odo['forward_mps']
         quiet = (not h['active'] and not cmd['forward_mps'] and not cmd['turn_rad_s']
                  and odo['age_s'] < .15 and abs(odo['forward_mps']) < .008 and abs(odo['turn_rad_s']) < .02)
-        if quiet and time.monotonic() - start > .45:
+        if quiet and time.monotonic() - start > max_seconds:
             if quiet_since is None:
                 quiet_since = odo['at']
-            if odo['at'] - quiet_since >= .5:
+            if odo['at'] - quiet_since >= .5 and (
+                    session_id is None or read(18769, 'status')['passage']['session_id'] != session_id):
                 break
         else:
             quiet_since = None
         time.sleep(.01)
     else:
         raise SystemExit('Stationary chassis feedback could not be verified')
-    print(json.dumps(dict(peak_sent_mps=max(commands.values()), distinct_odom_samples=len(odometry),
+    dx, dy = (odo['pose'][i] - start_pose[i] for i in (0, 1))
+    forward_mm = 1000 * (dx * math.cos(start_pose[2]) + dy * math.sin(start_pose[2]))
+    first_command = min((at for at, v in commands.items() if v > 0), default=None)
+    first_motion = min((at for at, v in odometry.items() if first_command is not None and at >= first_command
+                        and v >= .008), default=None)
+    moved = first_motion is not None and forward_mm >= 2.
+    print(json.dumps(dict(moved=moved, peak_sent_mps=max(commands.values()), distinct_odom_samples=len(odometry),
                           peak_odom_mps=max(map(abs, odometry.values())),
+                          startup_ms=round((first_motion-first_command)*1000) if first_motion is not None else None,
+                          forward_mm=round(forward_mm, 1),
                           odom_travel_mm=round(1000*math.dist(start_pose[:2], odo['pose'][:2]), 1),
                           final_forward_mps=cmd['forward_mps'], final_turn_rad_s=cmd['turn_rad_s'])))
+    if not moved:
+        raise SystemExit('No confirmed forward travel')
 
 
 if __name__ == '__main__':
