@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from runtime_paths import config_path
 
-VERSION = "2.2.1"
+VERSION = "2.2.2"
 
 
 @dataclass(frozen=True)

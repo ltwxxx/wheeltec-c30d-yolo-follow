@@ -347,6 +347,42 @@ def test_http_search_owns_its_analysis_photo_and_rejects_late_results(viewer, tm
     assert client.get('/status').json['search'] is None
 
 
+def test_supervised_step_expires_and_rejects_model_decisions_and_replays(viewer, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(viewer.time, 'monotonic', lambda: now[0])
+    viewer.passage.beat('w'*32, now[0])
+    viewer.GPU_KEY_FILE = viewer.SHUTDOWN_KEY_FILE
+    viewer.state.update(enabled=True, inference_error=False)
+    viewer.observation_time = now[0]
+    sectors = {s: {'covered_bins': 18, 'clearance_m': .8} for s in ('front','left','right','rear')}
+    viewer.passage.frame = dict(captured_at=100., scan_at=100., sectors=sectors)
+    health = dict(HEALTH, ok=True, bridge_time=100., active=False,
+                  sent=dict(forward_mps=0.,turn_rad_s=0.),
+                  odometry=dict(age_s=.01,forward_mps=0.,turn_rad_s=0.,pose=[0.,0.,0.]))
+    viewer.control_link.update(health, health_at=100.)
+    viewer.actuator_request = lambda method, path, *a: health if path=='/health' else {'ok':True,'arm_id':'test'}
+    mark = [viewer.BOOT_MARKER,100.,viewer.start_generation]
+    sectors['front']['clearance_m'] = .12
+    with pytest.raises(ValueError):
+        viewer.supervised_brake_step(mark)
+    sectors['front']['clearance_m'] = 1.
+    assert viewer.supervised_brake_step(mark)['started']
+    client=viewer.app.test_client()
+    assert client.get('/passage/observation').status_code == 409
+    payload=dict(worker='w'*32,session_id=viewer.passage.id,action='left')
+    assert client.post('/passage/decision',json=payload,headers={'X-GPU-Key':'x'*48}).status_code == 409
+    viewer.plan_tick(100.02)
+    assert viewer.pending_command[-2:] == (.04,0.)
+    now[0]=100.41
+    viewer.observation_time=now[0]
+    viewer.passage.frame.update(captured_at=now[0],scan_at=now[0])
+    viewer.passage.heartbeat=now[0]
+    viewer.plan_tick(now[0])
+    assert viewer.passage.id is None and viewer.pending_command[-2:] == (0.,0.)
+    with pytest.raises(ValueError):
+        viewer.supervised_brake_step(mark)
+
+
 def test_status_read_only_start_idempotent_and_stop_cancels_old_requests(viewer):
     client = viewer.app.test_client()
     headers = {'X-Follow-Page': 'a'*36}

@@ -28,7 +28,7 @@ RELEASE_FILES.update({
 for name in (
     'models/osnet_x0_25.onnx', 'models/osnet_x0_25.json', 'models/OSNET-LICENSE',
     'ops/deploy-on-robot.sh', 'ops/robot-follow-boot.sh', 'ops/boot_health.py',
-    'ops/wheeltec-follow-edge.service', 'ops/record_validation.py',
+    'ops/wheeltec-follow-edge.service', 'ops/record_validation.py', 'ops/run_brake_step.py',
 ):
     RELEASE_FILES[name] = name
 

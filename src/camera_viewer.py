@@ -8,10 +8,12 @@ import os
 from pathlib import Path
 from queue import SimpleQueue
 import secrets
+import socket
+import struct
 import subprocess
 from collections import deque
 from follow_session import FollowSession
-from multimodal import Passage
+from multimodal import Passage, clearance_reason
 from object_search import ObjectSearch
 from search_patrol import NavClient, Patrol, bridge as room_bridge, load_grid
 from follow_settings import SETTINGS, VERSION
@@ -87,6 +89,8 @@ PASSAGE_COMMISSIONED = SETTINGS.calibrated and os.getenv('WHEELTEC_PASSAGE_COMMI
 SEARCH_COMMISSIONED = PASSAGE_COMMISSIONED and os.getenv('WHEELTEC_SEARCH_COMMISSIONED') == '1'
 command_ready = threading.Condition(lock)
 pending_command = None
+brake_trial_id = None
+health_wake = threading.Event()
 arm_id = None
 AUTO_TARGET = 'auto'
 UNLOCKED_TARGET = 'unlocked'
@@ -147,7 +151,79 @@ def refresh_health():
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             with lock:
                 control_link.update(ready=False, error=f'底盘控制桥不可用：{exc}')
-        time.sleep(.06 if passage.execute else .5)
+        health_wake.wait(.06 if passage.execute else .5)
+        health_wake.clear()
+
+
+def supervised_brake_step(mark):
+    """One fixed forward pulse, owned by the normal planner and common stop button."""
+    global start_generation, arm_id, brake_trial_id
+    with motion_lock:
+        with lock:
+            now = time.monotonic()
+            if (not isinstance(mark, list) or len(mark) != 3 or mark[0] != BOOT_MARKER
+                    or type(mark[1]) not in (int, float) or not now - 1 <= mark[1] <= now
+                    or mark[2] != start_generation or session.armed or passage.id or shutting_down):
+                raise ValueError('请从最新待机状态开始')
+            if not brake_trial_clear(now) or now - passage.heartbeat > .24:
+                raise ValueError('需可通行的新雷达观测、无人画面和在线电脑')
+        health = actuator_request('GET', '/health')
+        received = time.monotonic()
+        odo = health.get('odometry') or {}
+        if (not health.get('ok') or health.get('active') or health.get('available_forward_mps', 0) < .04
+                or odo.get('age_s', 1) > .15 or not odo.get('pose') or abs(odo['forward_mps']) > .007
+                or abs(odo['turn_rad_s']) > .02 or health['sent']['forward_mps'] or health['sent']['turn_rad_s']):
+            raise ValueError('底盘未确认静止或电量受限')
+        lease = actuator_request('POST', '/arm', {})['arm_id']
+        try:
+            with lock:
+                now = time.monotonic()
+                if not brake_trial_clear(now):
+                    raise ValueError('传感器状态已改变')
+                if health['bridge_time'] >= control_link.get('bridge_time', 0):
+                    control_link.update(health, ready=True, health_at=received, error='')
+                passage.start('现场低速制动短测', True, now)
+                arm_id, brake_trial_id = lease, passage.id
+                passage.action, passage.until, passage.pose = 'forward', now + .40, tuple(odo['pose'])
+                passage.reason = '现场低速制动短测'
+                start_generation += 1
+                health_wake.set()
+                return {'started': True}
+        except Exception:
+            actuator_request('POST', '/stop', {})
+            raise
+
+
+def brake_trial_clear(now):
+    f = passage.frame or {}
+    return (state['enabled'] and not state.get('inference_error', True) and not observations
+            and now - observation_time <= FRAME_TIMEOUT and now - f.get('captured_at', 0) <= .35
+            and now - f.get('scan_at', 0) <= .25 and not clearance_reason('forward', f.get('sectors')))
+
+
+def listen_brake_trial():
+    # The abstract socket is local to Linux. Only the service's own OS user can request a pulse.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+        listener.bind('\0wheeltec-brake-' + str(os.getuid()) + '-' + BOOT_MARKER)
+        listener.listen(1)
+        while True:
+            conn, _ = listener.accept()
+            with conn:
+                try:
+                    _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                    if uid != os.getuid():
+                        continue
+                    conn.settimeout(.5)
+                    msg = json.loads(conn.recv(512))
+                    if not isinstance(msg, dict) or msg.get('op') != 'supervised-forward-stop':
+                        continue
+                    reply = supervised_brake_step(msg.get('start_status'))
+                except (OSError, HTTPException, ValueError, RuntimeError, KeyError) as exc:
+                    reply = {'error': str(exc)}
+                try:
+                    conn.sendall(json.dumps(reply).encode())
+                except OSError:
+                    pass
 
 
 def plan_tick(now):
@@ -170,7 +246,14 @@ def plan_tick(now):
             if passage.id:
                 try:
                     health = health_view(now)
-                    if patrol and search.active(passage.id) and passage.execute and now-passage.heartbeat <= passage.link_timeout:
+                    if passage.id == brake_trial_id:
+                        if not brake_trial_clear(now):
+                            passage.finish_step(now, '人员、净空或观测发生变化')
+                        forward, turn = passage.velocity(now, health)
+                        if passage.action == 'stop':
+                            passage.stop(now, passage.reason)
+                            start_generation += 1
+                    elif patrol and search.active(passage.id) and passage.execute and now-passage.heartbeat <= passage.link_timeout:
                         person = bool(observations) or state.get('inference_error', True) or now-observation_time > FRAME_TIMEOUT
                         forward, turn = patrol.velocity(now,search,passage.frame,latest_search_sensors,health,person)
                         if patrol.stage in ('done','blocked'):
@@ -723,6 +806,8 @@ def start_passage():
 @app.get('/passage/observation')
 def passage_observation():
     with lock:
+        if passage.id and passage.id == brake_trial_id:
+            return {'error': '现场短测由车端控制'}, 409
         try:
             frame = passage.observe(time.monotonic())
             if search.active(passage.id):
@@ -760,6 +845,8 @@ def passage_worker(operation):
             rtt = data.get('reply_ms')
             if type(rtt) in (int, float) and 0 <= rtt < 60000:
                 passage.reply_ms = round(rtt, 1)
+        elif passage.id and passage.id == brake_trial_id:
+            return {'error': '现场短测不接受模型指令'}, 409
         elif operation == 'matches':
             if (not search.active(passage.id) or passage.id != data.get('session_id')
                     or passage.worker != data['worker'] or now-passage.heartbeat > passage.link_timeout):
@@ -891,5 +978,7 @@ if __name__ == '__main__':
     threading.Thread(target=refresh_health, daemon=True).start()
     if not VIEW_ONLY:
         threading.Thread(target=command_sender, daemon=True).start()
+        if EDGE_MODEL and hasattr(socket, 'SO_PEERCRED'):
+            threading.Thread(target=listen_brake_trial, daemon=True).start()
     threading.Thread(target=control_loop, daemon=True).start()
     app.run(host='127.0.0.1', port=VIEWER_PORT, threaded=True)
