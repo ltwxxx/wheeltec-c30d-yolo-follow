@@ -2,13 +2,16 @@
 from collections import deque
 import math
 import secrets
+from follow_settings import SETTINGS, TRIAL_BODY_CLEARANCE_M
 
 
 ACTIONS = ('stop', 'forward', 'left', 'right')
 LINK_TIMEOUT = .24
+TRIAL_SPEED_MPS = .04
+TRIAL_SECONDS = .40
 
 
-def clearance_reason(action, sectors):
+def clearance_reason(action, sectors, *, trial=False):
     if action == 'stop':
         return ''
     direction = 'front' if action == 'forward' else action
@@ -17,9 +20,28 @@ def clearance_reason(action, sectors):
         distance = sector.get('clearance_m')
         if sector.get('covered_bins') != 18 or distance is None or not math.isfinite(distance):
             return '雷达覆盖不足：' + side
-        if distance < (.35 if side == direction else .10):
+        blocked = (distance <= TRIAL_BODY_CLEARANCE_M if trial
+                   else distance < (.35 if side == direction else .10))
+        if blocked:
             return '车身附近有障碍：' + side
     return ''
+
+
+def trial_clearance_reason(frame, now, speed):
+    sectors = frame.get('sectors')
+    reason = clearance_reason('forward', sectors, trial=True)
+    if reason:
+        return reason
+    travel = sectors['front'].get('trial_forward_travel_m')
+    if travel is None or not math.isfinite(travel):
+        return '直行通道测距缺失'
+    if not math.isfinite(speed):
+        return '底盘速度无效'
+    speed = max(TRIAL_SPEED_MPS, abs(speed))
+    # Reserve a full pulse, scan age, watchdog and estimated braking travel.
+    needed = speed * (TRIAL_SECONDS + .35 + max(0., now - frame['scan_at']))
+    needed += speed**2 / (2 * SETTINGS.brake_deceleration_mps2)
+    return '直行通道停车余量不足' if travel <= needed else ''
 
 
 class Passage:
@@ -118,7 +140,7 @@ class Passage:
             self.pose = None
             self.reason = '短步执行中'
 
-    def velocity(self, now, health):
+    def velocity(self, now, health, *, trial_speed=None):
         if self.id and now-self.heartbeat > self.link_timeout:
             self.stop(now, '电脑连接中断，请重新启动')
         if not self.id or not self.execute or self.action == 'stop':
@@ -135,7 +157,11 @@ class Passage:
         elif now-f.get('scan_at', 0.) > .25 or now-f.get('captured_at', 0.) > .35:
             reason = '相机或雷达过期'
         else:
-            reason = clearance_reason(self.action, f.get('sectors'))
+            if trial_speed is None:
+                reason = clearance_reason(self.action, f.get('sectors'))
+            else:
+                measured = abs(odom.get('forward_mps', math.nan))
+                reason = trial_clearance_reason(f, now, max(measured, trial_speed))
             if self.pose is None:
                 self.pose = pose
             dx, dy, yaw = (v-u for v,u in zip(pose, self.pose))
@@ -145,7 +171,7 @@ class Passage:
             self.finish_step(now, reason)
             return 0., 0.
         if self.action == 'forward':
-            return .04, 0.
+            return trial_speed if trial_speed is not None else .04, 0.
         return 0., .10 if self.action == 'left' else -.10
 
     def status(self, now):

@@ -18,20 +18,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--supervised', required=True, action='store_true',
                         help='operator is beside the robot and the level floor is clear')
-    parser.parse_args()
+    parser.add_argument('--speed', type=float, choices=(.04, .07), default=.04, help='short-test speed in m/s')
+    args = parser.parse_args()
     status = read(18769, 'status')
     mark = status['start_status']
-    sectors = status['passage']['sectors'] or {}
-    for side in ('front', 'left', 'right', 'rear'):
-        sector = sectors.get(side) or {}
-        clearance = sector.get('clearance_m')
-        if sector.get('covered_bins') != 18 or clearance is None or clearance < (.65 if side == 'front' else .35):
-            raise SystemExit('Insufficient clearance for a supervised ground test')
+    # The robot checks the latest scan under its control lock at start and on every tick.
     start_pose = read(18768, 'health')['odometry']['pose']
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as local:
         local.settimeout(1)
         local.connect('\0wheeltec-brake-' + str(os.getuid()) + '-' + mark[0])
-        local.send(json.dumps(dict(op='supervised-forward-stop', start_status=mark)).encode())
+        local.send(json.dumps(dict(op='supervised-forward-stop', start_status=mark, speed=args.speed)).encode())
         reply = json.loads(local.recv(1024))
         if not reply.get('started'):
             raise SystemExit(reply.get('error', 'Trial rejected'))

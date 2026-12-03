@@ -362,10 +362,13 @@ def test_supervised_step_expires_and_rejects_model_decisions_and_replays(viewer,
     viewer.control_link.update(health, health_at=100.)
     viewer.actuator_request = lambda method, path, *a: health if path=='/health' else {'ok':True,'arm_id':'test'}
     mark = [viewer.BOOT_MARKER,100.,viewer.start_generation]
-    sectors['front']['clearance_m'] = .12
+    with pytest.raises(ValueError):
+        viewer.supervised_brake_step(mark, .25)
+    sectors['front'].update(clearance_m=.10, trial_forward_travel_m=.8)
     with pytest.raises(ValueError):
         viewer.supervised_brake_step(mark)
-    sectors['front']['clearance_m'] = 1.
+    sectors['front']['clearance_m'] = .18
+    sectors['left']['clearance_m'] = .11
     assert viewer.supervised_brake_step(mark)['started']
     client=viewer.app.test_client()
     assert client.get('/passage/observation').status_code == 409

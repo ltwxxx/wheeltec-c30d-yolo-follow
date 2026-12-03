@@ -4,7 +4,7 @@ from types import SimpleNamespace as Obj
 import pytest
 
 from lidar_geometry import sector_clearances
-from multimodal import Passage
+from multimodal import Passage, clearance_reason, trial_clearance_reason
 import importlib.util
 from pathlib import Path
 
@@ -34,6 +34,48 @@ def test_scan_is_in_base_frame_and_coverage_does_not_count_missing_beams():
     assert sectors['rear']['clearance_m'] == pytest.approx(.02)
     assert sectors['front']['covered_bins'] == 18
     assert sectors['right']['covered_bins'] < 18
+
+
+def test_lidar_trial_travel_uses_swept_circle_in_base_frame():
+    scan = Obj(ranges=[.34, .31], angle_min=0., angle_increment=math.pi / 2, range_min=.02, range_max=12.)
+    tf = Obj(rotation=Obj(x=0., y=0., z=0., w=1.), translation=Obj(x=.03, y=0., z=0.))
+    sectors = sector_clearances(scan, tf)
+    assert sectors['front']['trial_forward_travel_m'] == pytest.approx(.07, abs=.0011)
+    scan.ranges[0] = math.inf
+    assert sector_clearances(scan, tf)['front']['trial_forward_travel_m'] is None
+
+
+def test_faster_trial_reserves_longer_stopping_travel():
+    p, _, health = make_session()
+    health['odometry']['forward_mps'] = 0.
+    p.frame['sectors']['front']['trial_forward_travel_m'] = .05
+    p.action, p.until = 'forward', 10.47
+    assert p.velocity(10.08, health, trial_speed=.04) == (.04, 0.)
+    assert p.velocity(10.08, health, trial_speed=.07) == (0., 0.)
+    p.frame['sectors']['front']['trial_forward_travel_m'] = 1.
+    p.action = 'forward'
+    assert p.velocity(10.08, health, trial_speed=.07) == (.07, 0.)
+
+
+@pytest.mark.parametrize('side', ['front', 'left', 'right', 'rear'])
+def test_ten_centimetre_trial_stops_at_any_side_or_short_stopping_distance(side):
+    p, _, health = make_session()
+    f = p.frame
+    health['odometry']['forward_mps'] = 0.
+    for sector in f['sectors'].values():
+        sector['clearance_m'] = .11
+    f['sectors']['front']['trial_forward_travel_m'] = .50
+    p.action, p.until = 'forward', 10.47
+    assert p.velocity(10.08, health, trial_speed=.04) == (.04, 0.)
+    assert clearance_reason('forward', f['sectors'])
+    f['sectors'][side]['clearance_m'] = .10
+    assert p.velocity(10.09, health, trial_speed=.04) == (0., 0.)
+    assert p.action == 'stop'
+    f['sectors'][side]['clearance_m'] = .11
+    f['sectors']['front']['trial_forward_travel_m'] = .02
+    assert trial_clearance_reason(f, 10.09, .04)
+    del f['sectors']['front']['trial_forward_travel_m']
+    assert trial_clearance_reason(f, 10.09, .04)
 
 
 @pytest.mark.parametrize('action', ['forward', 'left', 'right'])

@@ -13,7 +13,7 @@ import struct
 import subprocess
 from collections import deque
 from follow_session import FollowSession
-from multimodal import Passage, clearance_reason
+from multimodal import Passage, TRIAL_SECONDS, TRIAL_SPEED_MPS, trial_clearance_reason
 from object_search import ObjectSearch
 from search_patrol import NavClient, Patrol, bridge as room_bridge, load_grid
 from follow_settings import SETTINGS, VERSION
@@ -90,6 +90,7 @@ SEARCH_COMMISSIONED = PASSAGE_COMMISSIONED and os.getenv('WHEELTEC_SEARCH_COMMIS
 command_ready = threading.Condition(lock)
 pending_command = None
 brake_trial_id = None
+brake_trial_speed = TRIAL_SPEED_MPS
 health_wake = threading.Event()
 arm_id = None
 AUTO_TARGET = 'auto'
@@ -155,9 +156,11 @@ def refresh_health():
         health_wake.clear()
 
 
-def supervised_brake_step(mark):
+def supervised_brake_step(mark, speed=TRIAL_SPEED_MPS):
     """One fixed forward pulse, owned by the normal planner and common stop button."""
-    global start_generation, arm_id, brake_trial_id
+    global start_generation, arm_id, brake_trial_id, brake_trial_speed
+    if type(speed) not in (int, float) or speed not in (TRIAL_SPEED_MPS, .07):
+        raise ValueError('短测仅支持 0.04 或 0.07 米/秒')
     with motion_lock:
         with lock:
             now = time.monotonic()
@@ -165,12 +168,13 @@ def supervised_brake_step(mark):
                     or type(mark[1]) not in (int, float) or not now - 1 <= mark[1] <= now
                     or mark[2] != start_generation or session.armed or passage.id or shutting_down):
                 raise ValueError('请从最新待机状态开始')
-            if not brake_trial_clear(now) or now - passage.heartbeat > .24:
-                raise ValueError('需可通行的新雷达观测、无人画面和在线电脑')
+            reason = brake_trial_block(now, speed)
+            if reason or now - passage.heartbeat > .24:
+                raise ValueError(reason or '需在线电脑')
         health = actuator_request('GET', '/health')
         received = time.monotonic()
         odo = health.get('odometry') or {}
-        if (not health.get('ok') or health.get('active') or health.get('available_forward_mps', 0) < .04
+        if (not health.get('ok') or health.get('active') or health.get('available_forward_mps', 0) < speed
                 or odo.get('age_s', 1) > .15 or not odo.get('pose') or abs(odo['forward_mps']) > .007
                 or abs(odo['turn_rad_s']) > .02 or health['sent']['forward_mps'] or health['sent']['turn_rad_s']):
             raise ValueError('底盘未确认静止或电量受限')
@@ -178,13 +182,14 @@ def supervised_brake_step(mark):
         try:
             with lock:
                 now = time.monotonic()
-                if not brake_trial_clear(now):
-                    raise ValueError('传感器状态已改变')
+                reason = brake_trial_block(now, speed)
+                if reason:
+                    raise ValueError(reason)
                 if health['bridge_time'] >= control_link.get('bridge_time', 0):
                     control_link.update(health, ready=True, health_at=received, error='')
                 passage.start('现场低速制动短测', True, now)
-                arm_id, brake_trial_id = lease, passage.id
-                passage.action, passage.until, passage.pose = 'forward', now + .40, tuple(odo['pose'])
+                arm_id, brake_trial_id, brake_trial_speed = lease, passage.id, speed
+                passage.action, passage.until, passage.pose = 'forward', now + TRIAL_SECONDS, tuple(odo['pose'])
                 passage.reason = '现场低速制动短测'
                 start_generation += 1
                 health_wake.set()
@@ -194,11 +199,15 @@ def supervised_brake_step(mark):
             raise
 
 
-def brake_trial_clear(now):
+def brake_trial_block(now, speed):
     f = passage.frame or {}
-    return (state['enabled'] and not state.get('inference_error', True) and not observations
-            and now - observation_time <= FRAME_TIMEOUT and now - f.get('captured_at', 0) <= .35
-            and now - f.get('scan_at', 0) <= .25 and not clearance_reason('forward', f.get('sectors')))
+    if not state['enabled'] or state.get('inference_error', True) or now - observation_time > FRAME_TIMEOUT:
+        return '等待新的人物识别结果'
+    if observations:
+        return '画面有人，暂停短测'
+    if now - f.get('captured_at', 0) > .35 or now - f.get('scan_at', 0) > .25:
+        return '相机或雷达观测过期'
+    return trial_clearance_reason(f, now, speed)
 
 
 def listen_brake_trial():
@@ -217,7 +226,7 @@ def listen_brake_trial():
                     msg = json.loads(conn.recv(512))
                     if not isinstance(msg, dict) or msg.get('op') != 'supervised-forward-stop':
                         continue
-                    reply = supervised_brake_step(msg.get('start_status'))
+                    reply = supervised_brake_step(msg.get('start_status'), msg.get('speed', TRIAL_SPEED_MPS))
                 except (OSError, HTTPException, ValueError, RuntimeError, KeyError) as exc:
                     reply = {'error': str(exc)}
                 try:
@@ -247,9 +256,10 @@ def plan_tick(now):
                 try:
                     health = health_view(now)
                     if passage.id == brake_trial_id:
-                        if not brake_trial_clear(now):
-                            passage.finish_step(now, '人员、净空或观测发生变化')
-                        forward, turn = passage.velocity(now, health)
+                        reason = brake_trial_block(now, brake_trial_speed)
+                        if reason:
+                            passage.finish_step(now, reason)
+                        forward, turn = passage.velocity(now, health, trial_speed=brake_trial_speed)
                         if passage.action == 'stop':
                             passage.stop(now, passage.reason)
                             start_generation += 1

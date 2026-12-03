@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 from runtime_paths import config_path
 
-VERSION = "2.2.2"
+VERSION = "2.2.3"
+TRIAL_BODY_CLEARANCE_M = 0.10
 
 
 @dataclass(frozen=True)
