@@ -13,10 +13,15 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+sys.path.insert(0, str(ROOT / 'ros2_ws' / 'src' / 'follow_sim'))
+
 from experiment_core import Controller, Scenario, generate_scenarios, summarize
 from experiment_report import write_report
+from follow_sim.vehicle_params import apply_vehicle_xml, load_vehicle_params, unmeasured_fields
 
-HERE = Path(__file__).resolve().parent
+VEHICLE_CONFIG = ROOT / 'ros2_ws' / 'src' / 'follow_sim' / 'config' / 'sim_vehicle.json'
 SOURCES = ('experiment_core.py', 'run_experiments.py', 'experiment_report.py',
            'follow_p_control.py')
 SCHEMA = 1
@@ -227,15 +232,18 @@ def main(argv=None):
             controller = Controller(turn_gain=2. if args.turn_gain is None else args.turn_gain)
             evaluation = dict(control_dt_s=.034, hold_s=2., bearing_tolerance_deg=8.)
             observation = args.observation or 'truth'
-            xml = (HERE / 'car.xml').read_text(encoding='utf-8')
+            vehicle = load_vehicle_params(VEHICLE_CONFIG)
+            xml = apply_vehicle_xml((HERE / 'car.xml').read_text(encoding='utf-8'), vehicle)
             manifest = dict(schema_version=SCHEMA, seed=seed, controller=asdict(controller),
                             evaluation=evaluation, observation=observation,
                             scenarios=[asdict(s) for s in cases],
                             source_sha256={name: digest(HERE/name) for name in SOURCES},
+                            vehicle_config_sha256=digest(VEHICLE_CONFIG),
+                            unmeasured=unmeasured_fields(vehicle),
                             runtime=dict(mujoco=mujoco.__version__, python=platform.python_version(),
                                          platform=platform.platform()),
                             metric_reference='2D distance from range_front XY to person capsule footprint',
-                            fidelity='teaching model; not calibrated against the robot')
+                            fidelity=vehicle['fidelity'])
         if args.case:
             cases = [s for s in cases if s.case_id == args.case]
             if not cases:

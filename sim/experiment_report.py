@@ -94,7 +94,8 @@ details summary{{font-size:19px;cursor:pointer;font-weight:600}}.charts{{display
 <p>通过条件：完成整段轨迹、没有车与人物的物理接触、观测缺失时零轮速指令，且最后
 {manifest['evaluation']['hold_s']:.1f}秒持续处于目标距离带与
 {manifest['evaluation']['bearing_tolerance_deg']:.0f}°方位容差内。移动阶段另看全程误差与在带比例。</p>
-<p>模型边界：普通圆柱轮、未标定的摩擦与执行器；人物按给定轨迹运动；未模拟真实步态、完整二维雷达与车端推理延迟。人物暂失场景采用观测屏蔽，非物理遮挡。</p></section>
+<p>模型边界：普通圆柱轮、未标定的摩擦与执行器；人物按给定轨迹运动；未模拟真实步态、完整二维雷达与车端推理延迟。人物暂失场景采用观测屏蔽，非物理遮挡。</p>
+<p>参数来源：{escape(manifest['fidelity'])}；未测项：{escape('、'.join(manifest['unmeasured']))}。</p></section>
 <section><h2>场景成绩</h2><div class="table"><table><thead><tr><th>场景</th><th>结果</th><th>平均带外误差/m</th><th>P95/m</th><th>接触事件</th><th>失败原因</th></tr></thead>
 <tbody>{''.join(rows_html)}</tbody></table></div><p class="small">带外误差 = max(下界−间距, 0, 间距−上界)，含起步阶段；接触事件按物理子步统计接触从无到有的次数。</p></section>
 <section><h2>怎样判断模型足够真实</h2><p>先定用途和误差预算，再做独立验证。先用部分实车数据标定参数，留出其他速度、地面和人物轨迹检验；仿真任务通过率不代表模型真实性。</p>

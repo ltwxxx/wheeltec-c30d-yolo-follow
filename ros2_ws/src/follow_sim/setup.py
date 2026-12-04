@@ -9,6 +9,7 @@ setup(
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name + '/launch', ['launch/sil.launch.py', 'launch/mujoco_sil.launch.py']),
+        ('share/' + package_name + '/config', ['config/sim_vehicle.json']),
         ('share/' + package_name, ['package.xml']),
     ],
     install_requires=['setuptools'],

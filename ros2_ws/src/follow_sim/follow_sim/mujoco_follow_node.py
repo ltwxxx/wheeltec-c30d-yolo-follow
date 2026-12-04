@@ -1,4 +1,4 @@
-"""跟随节点：只吃话题（/scan + /camera/image_raw），只吐 /cmd_vel。
+"""跟随节点：只吃话题（/scan + /camera/color/image_raw），只吐 /cmd_vel。
 
 这是第 6、7 课那套“找人 + 保持距离 + 绕障”搬到 ROS 上的版本。
 节点自己不认识 MuJoCo，也不认识车——换个真车，只要话题一样，代码一行不用改。
@@ -6,7 +6,7 @@
 Run（容器内、仓库根目录）:
   ros2 run follow_sim mujoco_follow   # 需要 mujoco_world 先跑起来
 
-订阅：/scan（LaserScan）、/camera/image_raw（rgb8）
+订阅：/scan（LaserScan）、/camera/color/image_raw（rgb8）
 发布：/cmd_vel（Twist）、/follow_state（std_msgs/String，一行 JSON）
 """
 
@@ -18,11 +18,14 @@ import time
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
+from rclpy.logging import get_logger
 from rclpy.node import Node
 
 from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Image, LaserScan
 from std_msgs.msg import String
+
+from .vehicle_params import default_config_path, load_vehicle_params, value
 
 TARGET = 0.45              # 想保持的间距（米）
 KP_SPEED = 3.0             # 距离每差 1 米，补多少轮速
@@ -140,16 +143,21 @@ class MujocoFollow(Node):
     def __init__(self):
         super().__init__('mujoco_follow')
 
-        self.declare_parameter('scan_topic', '/scan')
-        self.declare_parameter('image_topic', '/camera/image_raw')
-        self.declare_parameter('command_topic', '/cmd_vel')
+        self.declare_parameter('vehicle_config', '')
+        params = load_vehicle_params(self.get_parameter('vehicle_config').value
+                                     or default_config_path())
+        contract = params['contract']
+
+        self.declare_parameter('scan_topic', contract['scan_topic'])
+        self.declare_parameter('image_topic', contract['image_topic'])
+        self.declare_parameter('command_topic', contract['cmd_vel_topic'])
         self.declare_parameter('state_topic', '/follow_state')
         self.declare_parameter('control_hz', 30.0)
         self.declare_parameter('fov_v_deg', 65.0)        # 和 car.xml 里 eye 相机的 fovy 一致
         self.declare_parameter('laser_cutoff', 6.0)      # 超过它当“打空”
         self.declare_parameter('data_timeout_s', 0.5)    # 数据太旧就先停车
-        self.declare_parameter('wheel_radius', 0.05)
-        self.declare_parameter('half_track', 0.15)
+        self.declare_parameter('wheel_radius', value(params, 'chassis', 'wheel_radius_m'))
+        self.declare_parameter('half_track', value(params, 'chassis', 'half_track_m'))
 
         self.cutoff = self.get_parameter('laser_cutoff').value
         self.data_timeout = self.get_parameter('data_timeout_s').value
@@ -170,7 +178,9 @@ class MujocoFollow(Node):
 
         self._last_report = 0.0
         self.create_timer(1.0 / self.get_parameter('control_hz').value, self._tick)
-        self.get_logger().info('MUJOCO_FOLLOW_READY 等 /scan 和 /camera/image_raw')
+        self.get_logger().info('MUJOCO_FOLLOW_READY 等 %s 和 %s'
+                               % (self.get_parameter('scan_topic').value,
+                                  self.get_parameter('image_topic').value))
 
     def _on_scan(self, msg):
         n = len(msg.ranges)
@@ -259,7 +269,12 @@ class MujocoFollow(Node):
 
 def main(args=None):
     rclpy.init(args=args)
-    node = MujocoFollow()
+    try:
+        node = MujocoFollow()
+    except (ValueError, OSError) as exc:
+        get_logger('mujoco_follow').error(str(exc))
+        rclpy.try_shutdown()
+        return 2
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):

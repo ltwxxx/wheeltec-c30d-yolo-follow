@@ -97,11 +97,13 @@ curl -X POST http://127.0.0.1:18768/stop
 `follow_sim` 里还有一对 MuJoCo 节点：物理世界是真的算出来的，话题契约仍与真车一致。它不属于发布包，也不会影响 `sim_node` 的运动学 SIL。
 
 ```text
-mujoco_world   加载 sim/car.xml，跑物理，发 /odom /tf /scan /camera/image_raw
-mujoco_follow  只吃 /scan + /camera/image_raw，发 /cmd_vel /follow_state
+mujoco_world   加载 sim/car.xml，跑物理，发 /odom /tf /tf_static /scan /PowerVoltage /camera/color/*
+mujoco_follow  只吃 /scan + /camera/color/image_raw，发 /cmd_vel /follow_state
 ```
 
 两个节点之间没有共享内存、没有互相 import，只通过话题说话；把 `mujoco_world` 换成真车，`mujoco_follow` 不需要改。
+
+话题、坐标系、雷达束数和量程都来自 `ros2_ws/src/follow_sim/config/sim_vehicle.json`，两个节点和批量实验共用这一份；每个字段都带证据等级（`factory_model` / `observed_read_only` / `simulation_assumption` / `teaching_placeholder` / `unmeasured`），未实测的物理量保持空值，不填猜测值。
 
 启动（容器内，仓库挂载在 `/work`）：
 
@@ -117,19 +119,24 @@ ros2 launch follow_sim mujoco_sil.launch.py person_x:=3.4 person_y:=1.4
 | --- | --- | --- | --- |
 | `/cmd_vel` | `geometry_msgs/Twist` | 进 world | 0.5 s 无新命令即停车 |
 | `/sim/person` | `geometry_msgs/Point` | 进 world | 挪人 |
-| `/odom`、`/tf` | `nav_msgs/Odometry`、`tf2_msgs/TFMessage` | 出 world | 物理世界里的真实位姿，`odom → base_link` |
-| `/scan` | `sensor_msgs/LaserScan` | 出 world | 360 束、10 Hz、`-π…π`、打空为 `inf`，从车顶 `lidar` site 出发，跳过自身底盘 |
-| `/camera/image_raw` | `sensor_msgs/Image` | 出 world | 320×240 `rgb8`，车头 `eye` 相机（fovy 65°） |
+| `/odom`、`/tf` | `nav_msgs/Odometry`、`tf2_msgs/TFMessage` | 出 world | 位姿来自物理世界，`odom_combined → base_footprint`；twist 是车体实测速度，不是最新一条 `/cmd_vel` |
+| `/tf_static` | `tf2_msgs/TFMessage` | 出 world | 静态 TF 替身：`base_footprint → base_link / laser / camera`，每 1 s 重发一次，来源写在配置里 |
+| `/scan` | `sensor_msgs/LaserScan` | 出 world | 540 束、10 Hz、`frame_id=laser`、量程 0.15～50.0 m、打空为 `inf`，从车顶 `lidar` site 出发，跳过自身底盘 |
+| `/PowerVoltage` | `std_msgs/Float32` | 出 world | 配置里的常量电压；启动前若已有发布者则拒绝启动 |
+| `/camera/color/image_raw` | `sensor_msgs/Image` | 出 world | 320×240 `rgb8`，车头 `eye` 相机（fovy 65°） |
+| `/camera/color/camera_info` | `sensor_msgs/CameraInfo` | 出 world | 与图像同一时间戳，焦距由 `eye` 相机 fovy 推出，无畸变 |
 | `/follow_state` | `std_msgs/String` | 出 follow | 一行 JSON：状态、方位、像素数、前/左/右激光、左右轮速 |
 
 挪人也可以在线做：`ros2 topic pub --once /sim/person geometry_msgs/Point "{x: 1.0, y: -0.5}"` 或 `ros2 param set /mujoco_world person_x 1.0`。
 
-参数：`world_file`（默认自动找仓库根目录 `sim/car.xml`）、`person_x/person_y`、`rate_hz`（物理 30）、`scan_every`（3 → 10 Hz）、`image_hz`（10）、`cmd_timeout_s`、`wheel_radius`、`half_track`、`camera_width/height`；follow 侧 `laser_cutoff`、`data_timeout_s`、`fov_v_deg`。跟随阈值仍是代码里的常量，与第 6、7 课一致。
+参数：`world_file`（默认自动找仓库根目录 `sim/car.xml`）、`vehicle_config`（空 = 用包内安装的 `config/sim_vehicle.json`）、`person_x/person_y`、`rate_hz`（物理 30）、`scan_every`（3 → 10 Hz）、`image_hz`（10）、`cmd_timeout_s`、`planar_constraint`（默认关；打开后强行把车压回平面，只用于教学演示）、`camera_width/height`；follow 侧 `laser_cutoff`、`data_timeout_s`、`fov_v_deg`。轮半径和半轮距不再单独给参数，统一取配置。跟随阈值仍是代码里的常量，与第 6、7 课一致。
 
-两个实现细节：
+三个实现细节：
 
 - 渲染单开一条线程。容器里没有 GPU，osmesa 一帧要上百毫秒；放在物理循环里会把 30 Hz 拖成 17 Hz、仿真跑成慢动作。物理每帧只往快照里 `mj_copyData`，渲染线程按 `image_hz` 慢慢画。
 - 世界节点会数“车身/轮子碰到别的实体”的接触步数并限频告警，地面接触不算。绕障跑完全程这个数字必须是 0。
+- `/odom` 的 twist 取 `mj_objectVelocity` 的车体局部速度。轮速指令和实际车速不是一回事（原地转向时实测角速度明显小于指令值），把指令回填成反馈会掩盖打滑和滞后。
+
 
 ## 2026-11-26 MuJoCo SIL 验收
 
@@ -153,6 +160,36 @@ ros2 launch follow_sim mujoco_sil.launch.py person_x:=3.4 person_y:=1.4
 - 人是运动学物体（贴地、站直、清除速度），不模拟人的质量与行走；车是完整刚体动力学，会撞、会被石头顶偏。
 - `mj_ray` 只跳过车身，不跳过轮子；射线起点在车顶 `lidar` site，才不会被自己的车轮挡住。
 - 仍未验证：真车话题名与 TF 帧名、相机标定、底盘动力学与制动距离。MuJoCo SIL 只证明“控制逻辑与接口自洽”，不构成车辆安全验收。
+
+## 2026-12-04 仿真契约统一
+
+`follow_sim` 的 MuJoCo 节点、运动学节点和批量实验改为共用一份参数清单 `ros2_ws/src/follow_sim/config/sim_vehicle.json`，每个字段带证据等级，未测物理量保持空值。
+
+- 话题与坐标系改成真车契约：`/cmd_vel`、`/odom`（`odom_combined → base_footprint`）、`/scan`（`frame_id=laser`、540 束、0.15～50.0 m）、`/PowerVoltage`、`/camera/color/image_raw`、`/camera/color/camera_info`；图像坐标系仍是占位 `camera`。
+- 世界节点把配置里的几何写进 MJCF：车壳半宽、车头参考点、雷达安装点、轮距与轮半径；相机光学中心不动，因为 `camera_link_x_m` 是原厂 link 位置，不等于镜头光学中心。
+- `/odom` 的 twist 改为车体实测速度（`mj_objectVelocity` 的局部速度），不再回填最新一条 `/cmd_vel`；`/PowerVoltage` 发布配置里的常量电压；新增 `/tf_static`（`base_footprint → base_link / laser / camera`，每 1 s 重发）和 CameraInfo。
+- 取消默认的“把车压回平面”钳制，改为 `planar_constraint` 参数，默认关闭；车轮与车体按刚体动力学自由运动。
+- 运动学节点同样改用配置的话题、坐标系、束数和量程，并修正 `angle_max`（原先写成整圈 2π，应为最后一束角度）。
+
+本轮验证没有连接或部署真车：
+
+- 主机 `python -B -m pytest -q -p no:cacheprovider`：`141 passed, 2 skipped`，两项跳过仍因缺少可选 MuJoCo 依赖。
+- MuJoCo 环境 `tests/test_sim_experiments.py` + `tests/test_sim_vehicle_params.py`：`46 passed`，含保存模型的重放一致性。
+- 容器（`ros2-learn:dev` + MuJoCo 3.17.0 + `libosmesa6`，`ROS_DOMAIN_ID=91`、`ROS_LOCALHOST_ONLY=1`）内 `follow_sim` 单包 `colcon build --symlink-install` 通过，`mujoco_sil.launch.py` 启动后各话题实测如下。
+
+| 检查项 | 结果 |
+| --- | --- |
+| `/odom` | `odom_combined → base_footprint`，twist 为实测值；停止后 `linear.x=0` |
+| `/scan` | 540 束、`angle_min=-3.141593`、`angle_max=3.129957`、`frame_id=laser`、量程 0.15～50.0 m |
+| `/PowerVoltage` | 12.4 V 常量 |
+| `/camera/color/camera_info` | `frame_id=camera`、320×240、`fx=188.362`（由 `eye` 相机 fovy 65° 推出）、`plumb_bob` 零畸变 |
+| `/tf_static` | `base_footprint → base_link (0)`、`→ laser (0.03163)`、`→ camera (0.10709)` |
+| 默认跟随 | 人 (2.0, 0.0)：间距 1.81 m → 0.50 m，状态由 `靠近` 转为 `保持`，轮速归零，全程无碰撞告警 |
+| 关停 | launch `SIGINT` 后两节点正常退出 |
+
+- `python ops/build_release.py` 成功，归档 SHA-256 仍为 `a721ca83d19928a5e1c3f3ab4f6488fb4211ac4c9b03aaddf469e1c524c02128`（`follow_sim` 不进发布包）。
+
+仍待核对：真车是否存在 `base_link`、原厂静态 TF 链、相机光学外参与坐标系名，以及底盘质量、转动惯量、轮胎摩擦、电机响应、指令延迟和各档制动距离。这些在配置里标为 `simulation_assumption` 或 `unmeasured`，仿真结论不构成车辆安全验收。
 
 ## 2026-12-04 合入主干 2.2.4
 

@@ -1,0 +1,152 @@
+{
+  "schema_version": 1,
+  "robot_model": "mini_mec",
+  "fidelity": "teaching model; factory geometry only, chassis dynamics uncalibrated",
+  "contract": {
+    "cmd_vel_topic": "/cmd_vel",
+    "odometry_topic": "/odom",
+    "scan_topic": "/scan",
+    "battery_voltage_topic": "/PowerVoltage",
+    "image_topic": "/camera/color/image_raw",
+    "camera_info_topic": "/camera/color/camera_info",
+    "odom_frame_id": "odom_combined",
+    "base_frame_id": "base_footprint",
+    "scan_frame_id": "laser",
+    "image_frame_id": "camera"
+  },
+  "contract_evidence": {
+    "cmd_vel_topic": "docs/小车说明书.md",
+    "odometry_topic": "docs/小车说明书.md",
+    "scan_topic": "docs/小车说明书.md",
+    "battery_voltage_topic": "docs/小车说明书.md",
+    "image_topic": "docs/小车说明书.md",
+    "camera_info_topic": "docs/小车说明书.md",
+    "odom_frame_id": "validation/房间找物验收.md",
+    "base_frame_id": "validation/房间找物验收.md",
+    "scan_frame_id": "validation/房间找物验收.md",
+    "image_frame_id": "unverified placeholder"
+  },
+  "geometry": {
+    "base_front_x_m": {
+      "value": 0.13149,
+      "evidence": "factory_model",
+      "source": "config/calibration.json"
+    },
+    "laser_x_m": {
+      "value": 0.03163,
+      "evidence": "factory_model",
+      "source": "config/calibration.json"
+    },
+    "camera_link_x_m": {
+      "value": 0.10709,
+      "evidence": "factory_model",
+      "source": "config/calibration.json"
+    },
+    "body_half_width_m": {
+      "value": 0.116,
+      "evidence": "factory_model",
+      "source": "docs/小车说明书.md"
+    }
+  },
+  "chassis": {
+    "wheel_radius_m": {
+      "value": 0.05,
+      "evidence": "teaching_placeholder",
+      "source": "sim/car.xml"
+    },
+    "half_track_m": {
+      "value": 0.15,
+      "evidence": "teaching_placeholder",
+      "source": "sim/car.xml"
+    },
+    "mass_kg": {
+      "value": null,
+      "evidence": "unmeasured",
+      "source": null
+    },
+    "inertia_kg_m2": {
+      "value": null,
+      "evidence": "unmeasured",
+      "source": null
+    }
+  },
+  "tire": {
+    "sliding_friction": {
+      "value": null,
+      "evidence": "unmeasured",
+      "source": null
+    }
+  },
+  "actuator": {
+    "max_torque_nm": {
+      "value": null,
+      "evidence": "unmeasured",
+      "source": null
+    },
+    "command_latency_s": {
+      "value": null,
+      "evidence": "unmeasured",
+      "source": null
+    }
+  },
+  "sensors": {
+    "scan_beams": {
+      "value": 540,
+      "evidence": "observed_read_only",
+      "source": "docs/小车说明书.md"
+    },
+    "scan_angle_min_rad": {
+      "value": -3.141592653589793,
+      "evidence": "simulation_assumption",
+      "source": "半圈起点；真车驱动的 angle_min 未记录"
+    },
+    "scan_range_min_m": {
+      "value": 0.15,
+      "evidence": "observed_read_only",
+      "source": "docs/小车说明书.md"
+    },
+    "scan_range_max_m": {
+      "value": 50.0,
+      "evidence": "observed_read_only",
+      "source": "docs/小车说明书.md"
+    },
+    "battery_voltage_v": {
+      "value": 12.4,
+      "evidence": "simulation_assumption",
+      "source": "sim/kinematics teaching baseline"
+    }
+  },
+  "static_transforms": [
+    {
+      "parent": "base_footprint",
+      "child": "base_link",
+      "x_m": 0.0,
+      "evidence": "simulation_assumption",
+      "source": "传感器桥按 base_link 取 TF；真车是否存在该坐标系尚未核对"
+    },
+    {
+      "parent": "base_footprint",
+      "child": "laser",
+      "x_m": 0.03163,
+      "evidence": "factory_model",
+      "source": "config/calibration.json laser_x_m"
+    },
+    {
+      "parent": "base_footprint",
+      "child": "camera",
+      "x_m": 0.10709,
+      "evidence": "simulation_assumption",
+      "source": "config/calibration.json camera_link_x_m；光学中心和安装高度未实测，坐标系名也是占位"
+    }
+  ],
+  "calibration_required": [
+    "wheel radius and half track",
+    "vehicle mass and inertia",
+    "wheel-ground friction",
+    "motor torque, speed response and command latency",
+    "braking distance at each permitted speed",
+    "camera optical extrinsics and intrinsics",
+    "base_link presence and the factory static TF chain",
+    "battery voltage under load"
+  ]
+}
