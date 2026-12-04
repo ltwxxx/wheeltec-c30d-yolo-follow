@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 from follow_settings import VERSION
 
 SOURCE_MODULES = (
+    'multimodal', 'object_search', 'room_grid', 'room_navigation', 'search_patrol',
     'camera_viewer', 'follow_control', 'follow_actuator', 'follow_sensors',
     'follow_settings', 'follow_session', 'follow_motion', 'battery_state',
     'lidar_geometry', 'edge_detector', 'edge_tracking', 'edge_reid', 'runtime_paths',
@@ -24,11 +25,12 @@ RELEASE_FILES.update({
     'config/calibration.json': 'calibration.json',
     'config/botsort_reid.yaml': 'botsort_reid.yaml',
     'web/templates/follow.html': 'templates/follow.html',
+    'web/templates/room.html': 'templates/room.html',
 })
 for name in (
     'models/osnet_x0_25.onnx', 'models/osnet_x0_25.json', 'models/OSNET-LICENSE',
     'ops/deploy-on-robot.sh', 'ops/robot-follow-boot.sh', 'ops/boot_health.py',
-    'ops/wheeltec-follow-edge.service', 'ops/record_validation.py',
+    'ops/wheeltec-follow-edge.service', 'ops/record_validation.py', 'ops/run_brake_step.py',
 ):
     RELEASE_FILES[name] = name
 

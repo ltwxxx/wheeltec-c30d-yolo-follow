@@ -1,13 +1,21 @@
 from http.client import HTTPConnection, HTTPException
 from io import BytesIO
+import base64
 import json
 import logging
+from logging.handlers import QueueHandler, QueueListener
 import os
 from pathlib import Path
+from queue import SimpleQueue
 import secrets
+import socket
+import struct
 import subprocess
 from collections import deque
 from follow_session import FollowSession
+from multimodal import Passage, TRIAL_SECONDS, TRIAL_STARTUP_SECONDS, TRIAL_SPEED_MPS, trial_clearance_reason
+from object_search import ObjectSearch
+from search_patrol import NavClient, Patrol, bridge as room_bridge, load_grid
 from follow_settings import SETTINGS, VERSION
 from runtime_paths import RESOURCE_ROOT, TEMPLATES_DIR, config_path
 import threading
@@ -46,6 +54,13 @@ motion_lock = threading.Lock()
 state = {'enabled': bool(EDGE_MODEL), 'status': '正在连接相机', 'frame': None,
          'ids': [], 'generation': 0, 'detect_ms': None}
 session = FollowSession()
+passage = Passage()
+search = ObjectSearch()
+nav_client = NavClient()
+patrol = None
+completed_patrol = None
+gpu_supports_search = False
+latest_search_sensors = None
 follow = session.data
 performance = deque(maxlen=600)
 control_performance = deque(maxlen=600)
@@ -66,14 +81,24 @@ CONTROL_TIMEOUT = 0.22
 CONTROL_PERIOD_S = 0.05
 EDGE_CAPTURE_PERIOD_S = 0.05
 EDGE_PREVIEW_PERIOD_S = 0.25
-START_SESSION = secrets.token_hex(8)
+# Public restart marker for idempotent starts, never an authorization credential.
+BOOT_MARKER = secrets.token_hex(8)
+SHUTDOWN_KEY_FILE = Path.home() / '.config' / 'wheeltec-follow' / 'shutdown.key'
+GPU_KEY_FILE = SHUTDOWN_KEY_FILE.with_name('gpu.key')
+PASSAGE_COMMISSIONED = SETTINGS.calibrated and os.getenv('WHEELTEC_PASSAGE_COMMISSIONED') == '1'
+SEARCH_COMMISSIONED = PASSAGE_COMMISSIONED and os.getenv('WHEELTEC_SEARCH_COMMISSIONED') == '1'
+command_ready = threading.Condition(lock)
+pending_command = None
+brake_trial_id = None
+brake_trial_speed = TRIAL_SPEED_MPS
+health_wake = threading.Event()
+arm_id = None
 AUTO_TARGET = 'auto'
 UNLOCKED_TARGET = 'unlocked'
 AUTO_TARGETS = (AUTO_TARGET, UNLOCKED_TARGET)
 LOCAL_TRIAL_SECONDS = 10
 LOCAL_TRIAL_FORWARD_MPS = 0.07
-_control_http = None
-_control_http_lock = threading.Lock()
+_http_connections = threading.local()
 control_link = {'ready': False, 'subscribers': 0, 'battery_voltage': None,
                 'fast_forward': False, 'error': '正在连接底盘控制桥', 'available_forward_mps': 0., 'battery': {}, 'sent': {}, 'odometry': None}
 last_page_heartbeat = 0.0
@@ -99,72 +124,218 @@ def protect_console(response):
 
 
 def actuator_request(method, path, payload=None):
-    global _control_http
     body = json.dumps(payload).encode() if payload is not None else None
     headers = {'Content-Type': 'application/json'} if body is not None else {}
-    with _control_http_lock:
-        if _control_http is None:
-            _control_http = HTTPConnection(CONTROL_URL, CONTROL_PORT, timeout=CONTROL_TIMEOUT)
+    connection = getattr(_http_connections, 'bridge', None)
+    if connection is None:
+        connection = _http_connections.bridge = HTTPConnection(CONTROL_URL, CONTROL_PORT, timeout=CONTROL_TIMEOUT)
+    try:
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        data = json.loads(response.read(4096))
+        if response.status != 200:
+            raise RuntimeError(data.get('error', f'控制桥 HTTP {response.status}'))
+        return data
+    except (OSError, HTTPException, ValueError, RuntimeError):
+        connection.close()
+        _http_connections.bridge = None
+        raise
+
+
+def refresh_health():
+    while True:
         try:
-            _control_http.request(method, path, body=body, headers=headers)
-            response = _control_http.getresponse()
-            data = json.loads(response.read(4096))
-            if response.status != 200:
-                raise RuntimeError(data.get('error', f'控制桥 HTTP {response.status}'))
-            return data
-        except (OSError, HTTPException, ValueError, RuntimeError):
-            _control_http.close()
-            _control_http = None
+            health = actuator_request('GET', '/health')
+            with lock:
+                control_link.update(health)
+                control_link.update(ready=bool(health.get('ok')), error='', health_at=time.monotonic())
+        except (OSError, HTTPException, ValueError, RuntimeError) as exc:
+            with lock:
+                control_link.update(ready=False, error=f'底盘控制桥不可用：{exc}')
+        health_wake.wait(.06 if passage.execute else .5)
+        health_wake.clear()
+
+
+def supervised_brake_step(mark, speed=TRIAL_SPEED_MPS):
+    """One fixed forward pulse, owned by the normal planner and common stop button."""
+    global start_generation, arm_id, brake_trial_id, brake_trial_speed
+    if type(speed) not in (int, float) or speed not in (TRIAL_SPEED_MPS, .07):
+        raise ValueError('短测仅支持 0.04 或 0.07 米/秒')
+    with motion_lock:
+        with lock:
+            now = time.monotonic()
+            if (not isinstance(mark, list) or len(mark) != 3 or mark[0] != BOOT_MARKER
+                    or type(mark[1]) not in (int, float) or not now - 1 <= mark[1] <= now
+                    or mark[2] != start_generation or session.armed or passage.id or shutting_down):
+                raise ValueError('请从最新待机状态开始')
+            reason = brake_trial_block(now, speed)
+            if reason or now - passage.heartbeat > .24:
+                raise ValueError(reason or '需在线电脑')
+        health = actuator_request('GET', '/health')
+        received = time.monotonic()
+        odo = health.get('odometry') or {}
+        if (not health.get('ok') or health.get('active') or health.get('available_forward_mps', 0) < speed
+                or odo.get('age_s', 1) > .15 or not odo.get('pose') or abs(odo['forward_mps']) > .007
+                or abs(odo['turn_rad_s']) > .02 or health['sent']['forward_mps'] or health['sent']['turn_rad_s']):
+            raise ValueError('底盘未确认静止或电量受限')
+        lease = actuator_request('POST', '/arm', {})['arm_id']
+        try:
+            with lock:
+                now = time.monotonic()
+                reason = brake_trial_block(now, speed)
+                if reason:
+                    raise ValueError(reason)
+                if health['bridge_time'] >= control_link.get('bridge_time', 0):
+                    control_link.update(health, ready=True, health_at=received, error='')
+                passage.start('现场低速制动短测', True, now)
+                arm_id, brake_trial_id, brake_trial_speed = lease, passage.id, speed
+                passage.action, passage.until, passage.pose = 'forward', now + TRIAL_STARTUP_SECONDS, tuple(odo['pose'])
+                passage.reason = '现场低速制动短测'
+                start_generation += 1
+                health_wake.set()
+                return {'started': True, 'session_id': passage.id, 'max_seconds': TRIAL_STARTUP_SECONDS + TRIAL_SECONDS}
+        except Exception:
+            actuator_request('POST', '/stop', {})
             raise
 
 
-def publish_actuator_command(active, forward=0.0, turn=0.0):
-    return actuator_request('POST', '/command', {
-        'active': active, 'forward_mps': forward, 'turn_rad_s': turn,
-    })
+def brake_trial_block(now, speed):
+    f = passage.frame or {}
+    if not state['enabled'] or state.get('inference_error', True) or now - observation_time > FRAME_TIMEOUT:
+        return '等待新的人物识别结果'
+    if observations:
+        return '画面有人，暂停短测'
+    if now - f.get('captured_at', 0) > .35 or now - f.get('scan_at', 0) > .25:
+        return '相机或雷达观测过期'
+    return trial_clearance_reason(f, now, speed)
+
+
+def listen_brake_trial():
+    # The abstract socket is local to Linux. Only the service's own OS user can request a pulse.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
+        listener.bind('\0wheeltec-brake-' + str(os.getuid()) + '-' + BOOT_MARKER)
+        listener.listen(1)
+        while True:
+            conn, _ = listener.accept()
+            with conn:
+                try:
+                    _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                    if uid != os.getuid():
+                        continue
+                    conn.settimeout(.5)
+                    msg = json.loads(conn.recv(512))
+                    if not isinstance(msg, dict) or msg.get('op') != 'supervised-forward-stop':
+                        continue
+                    reply = supervised_brake_step(msg.get('start_status'), msg.get('speed', TRIAL_SPEED_MPS))
+                except (OSError, HTTPException, ValueError, RuntimeError, KeyError) as exc:
+                    reply = {'error': str(exc)}
+                try:
+                    conn.sendall(json.dumps(reply).encode())
+                except OSError:
+                    pass
+
+
+def plan_tick(now):
+    global pending_command, completed_patrol, start_generation
+    with command_ready:
+        previous = state.get('control_tick_at')
+        if previous is not None:
+            state['control_jitter_ms'] = round(abs(now - previous - CONTROL_PERIOD_S) * 1000, 2)
+        state['control_tick_at'] = now
+        try:
+            session.update(observations, observation_sensors, observation_time, now,
+                           health_view(now), enabled=state['enabled'] and not state.get('inference_error', False))
+        except Exception:
+            logging.getLogger(__name__).exception('Control update failed')
+            session._wait('fault_paused', '控制计算异常，等待有效传感器数据', now)
+        if not VIEW_ONLY:
+            if search.active(passage.id):
+                search.expire(now)
+            # Single latest plan: network stalls cannot build a backlog of motion.
+            if passage.id:
+                try:
+                    health = health_view(now)
+                    if passage.id == brake_trial_id:
+                        if passage.action != 'stop':
+                            reason = brake_trial_block(now, brake_trial_speed)
+                            if reason:
+                                passage.finish_step(now, reason)
+                        forward, turn = passage.velocity(now, health, trial_speed=brake_trial_speed)
+                        result = passage.settled_trial_result(now, health) if passage.id and passage.action == 'stop' else None
+                        if result:
+                            passage.stop(now, result)
+                            start_generation += 1
+                    elif patrol and search.active(passage.id) and passage.execute and now-passage.heartbeat <= passage.link_timeout:
+                        person = bool(observations) or state.get('inference_error', True) or now-observation_time > FRAME_TIMEOUT
+                        forward, turn = patrol.velocity(now,search,passage.frame,latest_search_sensors,health,person)
+                        if patrol.stage in ('done','blocked'):
+                            completed_patrol=dict(patrol.status(), query=search.query, distance_m=search.distance)
+                            passage.stop(now,patrol.reason)
+                            start_generation+=1
+                            forward=turn=0.
+                    else:
+                        forward, turn = passage.velocity(now, health)
+                except Exception:
+                    passage.stop(now, '多模态控制计算异常')
+                    forward = turn = 0.
+                frame_at = (passage.frame or {}).get('captured_at', 0.)
+            else:
+                forward, turn, frame_at = follow['forward_mps'], follow['turn_rad_s'], observation_time
+            if patrol and not search.active(passage.id):
+                patrol_cancel()
+            pending_command = (now, start_generation, frame_at, forward, turn)
+            command_ready.notify()
 
 
 def control_loop():
-    next_health = 0.0
-    last_measured_frame = 0.0
     while True:
         tick = time.monotonic()
-        if tick >= next_health:
-            try:
-                health = actuator_request('GET', '/health')
-                with lock:
-                    control_link.update(health)
-                    control_link.update(ready=bool(health.get('ok')), error='', health_at=time.monotonic())
-            except (OSError, HTTPException, ValueError, RuntimeError) as exc:
-                with lock:
-                    control_link.update(ready=False, error=f'底盘控制桥不可用：{exc}')
-            next_health = tick + .5
-        with motion_lock:
+        plan_tick(tick)
+        time.sleep(max(.001, CONTROL_PERIOD_S - (time.monotonic() - tick)))
+
+
+def send_latest_command():
+    global pending_command
+    # Serialize the final dispatch with manual arm/stop. Planning never takes this lock.
+    with motion_lock:
+        with lock:
+            if pending_command is None:
+                return
+            tick, generation, frame_at, forward, turn = pending_command
+            pending_command = None
+            if generation != start_generation:
+                return
+            now = time.monotonic()
+            armed = session.armed or bool(passage.id and passage.execute)
+            if passage.id and not (patrol and search.active(passage.id)) and (passage.action == 'stop' or now >= passage.until):
+                forward = turn = 0.
+            active = bool(armed and (forward or turn) and now - tick < .10
+                          and now - frame_at <= FRAME_TIMEOUT and health_view(now)['ready'])
+            payload = {'active': active}
+            if armed and 'bridge_time' in control_link:
+                # Estimate the bridge monotonic timestamp conservatively from its last reply.
+                plan_at = control_link['bridge_time'] + (tick - control_link['health_at'])
+                payload.update(arm_id=arm_id, plan_at=plan_at)
+            if active:
+                payload.update(forward_mps=forward, turn_rad_s=turn)
+        try:
+            actuator_request('POST', '/command', payload)
             with lock:
-                now = time.monotonic()
-                try:
-                    session.update(observations, observation_sensors, observation_time, now,
-                                   health_view(now), enabled=state['enabled'] and not state.get('inference_error', False))
-                except Exception:
-                    logging.getLogger(__name__).exception('Control update failed')
-                    session._wait('fault_paused', '控制计算异常，等待有效传感器数据', now)
-                forward, turn = follow['forward_mps'], follow['turn_rad_s']
-                active = bool(session.armed and (forward or turn) and not VIEW_ONLY)
-            if not VIEW_ONLY:
-                try:
-                    publish_actuator_command(active, forward if active else 0., turn if active else 0.)
-                    with lock:
-                        session.sent(forward if active else 0., turn if active else 0.)
-                except (OSError, HTTPException, ValueError, RuntimeError) as exc:
-                    with lock:
-                        control_link.update(ready=False, error=f'底盘控制通道中断：{exc}')
-                        session.sent(0., 0.)
+                session.sent(forward if active else 0., turn if active else 0.)
+                if frame_at and frame_at != state.get('ack_frame_at'):
+                    ack = time.monotonic()
+                    control_performance.append((ack, ack - frame_at))
+                    state['ack_frame_at'] = frame_at
+        except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             with lock:
-                state['control_tick_at'] = time.monotonic()
-                if observation_time and observation_time != last_measured_frame:
-                    control_performance.append((state['control_tick_at'], state['control_tick_at'] - observation_time))
-                    last_measured_frame = observation_time
-        time.sleep(max(.005, CONTROL_PERIOD_S - (time.monotonic() - tick)))
+                control_link.update(ready=False, error=f'底盘控制通道中断：{exc}')
+
+
+def command_sender():
+    while True:
+        with command_ready:
+            command_ready.wait_for(lambda: pending_command is not None)
+        send_latest_command()
 
 
 def follow_armed():
@@ -173,6 +344,8 @@ def follow_armed():
 
 def health_view(now):
     view = dict(control_link)
+    if now - view.get('health_at', float('-inf')) > 1. or 'bridge_time' not in view:
+        view['ready'] = False
     if view.get('odometry'):
         view['odometry'] = dict(view['odometry'])
         view['odometry']['age_s'] += max(0., now - view.get('health_at', now))
@@ -181,6 +354,13 @@ def health_view(now):
 
 def stop_follow(reason, distance=None):
     session.stop(time.monotonic(), reason)
+
+
+def patrol_cancel():
+    global patrol
+    if patrol is not None:
+        nav_client.activate(None)
+        patrol = None
 
 
 def publish_frame(image, captured_at, sensors):
@@ -198,12 +378,14 @@ def disconnect(reason):
         capture_epoch += 1
         with lock:
             state.update(status=reason, frame=None, ids=[])
+            passage.frame = None
             observations.clear()
             observation_sensors = None
             observations_changed.notify_all()
 
 
 def capture():
+    global latest_search_sensors
     last_stamp = None
     last_received = 0.0
     misses = 0
@@ -220,6 +402,9 @@ def capture():
                 stamp, image, captured_at, sensors = packet
                 publish_frame(image, captured_at, sensors)
                 with lock:
+                    passage.frame = dict(observation_id=str(stamp), captured_at=captured_at,
+                                         scan_at=sensors.scan_at, sectors=sensors.sectors, jpeg=sensors.jpeg)
+                    latest_search_sensors = sensors
                     state['capture_fetch_ms'] = round((time.monotonic() - tick) * 1000, 1)
                     state['capture_age_ms'] = round((time.monotonic() - captured_at) * 1000, 1)
                 last_stamp = stamp
@@ -349,8 +534,8 @@ def worker():
 
 @app.get('/')
 def home():
-    return render_template('follow.html', max_speed=AUTO_MAX_FORWARD_MPS if EDGE_MODEL else MAX_FORWARD_MPS,
-                           low_speed=MAX_FORWARD_MPS,
+    return render_template('follow.html', max_speed=min(SETTINGS.forward_ceiling_mps, AUTO_MAX_FORWARD_MPS if EDGE_MODEL else MAX_FORWARD_MPS),
+                           low_speed=min(SETTINGS.forward_ceiling_mps, MAX_FORWARD_MPS),
                            follow_distance=ARRIVAL_DISTANCE_M, edge=bool(EDGE_MODEL),
                            trial_seconds=LOCAL_TRIAL_SECONDS, trial_speed=LOCAL_TRIAL_FORWARD_MPS)
 
@@ -362,6 +547,8 @@ def detection():
     if not isinstance(data, dict) or type(data.get('enabled')) is not bool:
         return {'error': 'invalid request'}, 400
     with motion_lock, lock:
+        if passage.id:
+            return {'error': '请先停止多模态会话'}, 409
         if follow['unlocked'] and not data['enabled']:
             return {'error': '请先点击停止不认主跟随'}, 409
         if state['enabled'] != data['enabled']:
@@ -378,7 +565,7 @@ def detection():
 
 @app.post('/follow')
 def set_follow():
-    global start_generation
+    global start_generation, arm_id
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or 'target' not in data:
         return {'error': '请选择人物编号'}, 400
@@ -394,6 +581,9 @@ def set_follow():
         if target is None:
             with lock:
                 start_generation += 1
+                passage.stop(time.monotonic(), '人工停止')
+                patrol_cancel()
+                search.begin(None, '')
                 if len(owner) == 36 and type(seq) is int:
                     page_actions[owner] = max(seq, page_actions.get(owner, 0))
                 session.stop(time.monotonic())
@@ -419,18 +609,21 @@ def set_follow():
                 return {'error': '启动请求已过期'}, 409
             snapshot = data.get('start_status')
             if not (isinstance(snapshot, list) and len(snapshot) == 3
-                    and snapshot[0] == START_SESSION and snapshot[2] == start_generation
+                    and snapshot[0] == BOOT_MARKER and snapshot[2] == start_generation
                     and type(snapshot[1]) in (int, float) and now - 2.5 <= snapshot[1] <= now):
                 return {'error': '页面状态已更新，请等待刷新后重试'}, 409
-            if session.armed:
+            if session.armed or passage.id:
                 return {'error': '请先停止当前跟随'}, 409
-            if not state['enabled'] or not control_link['ready']:
+            if not state['enabled'] or not health_view(now)['ready']:
                 return {'error': '请等待识别和底盘就绪'}, 503
             if target not in AUTO_TARGETS and target not in state['ids']:
                 return {'error': '所选人物编号已失效，请重新选择'}, 409
             page_actions[owner] = seq
         try:
-            actuator_request('POST', '/arm', {})
+            response = actuator_request('POST', '/arm', {})
+            arm_id = response.get('arm_id')
+            if not arm_id:
+                raise RuntimeError('执行器版本不匹配，请同步部署控制服务和执行器')
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             return {'error': str(exc)}, 503
         with lock:
@@ -445,13 +638,30 @@ def set_follow():
 def shutdown_host():
     global start_generation, shutting_down
     data = request.get_json(silent=True) or {}
-    if not isinstance(data, dict) or data.get('confirm') != 'shutdown-host' or data.get('boot_id') != START_SESSION:
+    if (not isinstance(data, dict) or data.get('confirm') != 'shutdown-host'
+            or data.get('boot_id') != BOOT_MARKER):
         return {'error': '请确认关闭车载主机'}, 400
     if not EDGE_MODEL or VIEW_ONLY:
         return {'error': '仅车端控制入口可关闭主机'}, 409
+    audit = logging.getLogger('follow.shutdown')
+    try:
+        key = SHUTDOWN_KEY_FILE.read_bytes().strip()
+    except OSError:
+        audit.warning('shutdown denied: operator credential unavailable')
+        return {'error': '请先配置车端关机授权码'}, 503
+    supplied = data.get('operator_key')
+    if len(key) < 32 or not isinstance(supplied, str) or not secrets.compare_digest(key, supplied.encode('utf-8', 'replace')):
+        audit.warning('shutdown denied: invalid operator credential')
+        return {'error': '关机授权码无效'}, 403
+    audit.warning('shutdown authorized: requesting stop')
     with motion_lock:
         with lock:
+            if shutting_down:
+                return {'error': '关机已在进行中'}, 409
             shutting_down = True
+            passage.stop(time.monotonic(), '准备关闭车载主机')
+            patrol_cancel()
+            search.begin(None, '')
             start_generation += 1
             session.stop(time.monotonic(), '准备关闭车载主机')
         try:
@@ -465,16 +675,20 @@ def shutdown_host():
                            and sent.get('turn_rad_s') == 0 and odom and odom['age_s'] < .5
                            and abs(odom['forward_mps']) < .01 and abs(odom['turn_rad_s']) < .02)
                 if stopped:
-                    stopped_since = stopped_since or time.monotonic()
-                    if time.monotonic() - stopped_since >= .3:
+                    sample_at = odom['at']
+                    if stopped_since is None or sample_at < stopped_since:
+                        stopped_since = sample_at
+                    if sample_at - stopped_since >= .3:
                         break
                 else:
                     stopped_since = None
                 time.sleep(.05)
             else:
                 raise RuntimeError('未确认底盘持续零速度，未执行关机')
+            audit.warning('shutdown approved: stationary, requesting poweroff')
             subprocess.run(['sudo', '-n', 'systemctl', 'poweroff'], check=True, timeout=3)
-        except (OSError, HTTPException, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+            audit.warning('shutdown aborted: %s', exc)
             with lock:
                 shutting_down = False
             return {'error': str(exc)}, 503
@@ -508,7 +722,7 @@ def healthz():
                 'detection_enabled': state['enabled'],
                 'inference_age_s': now - performance[-1][0] if performance else None,
                 'control_age_s': now - state.get('control_tick_at', 0),
-                'idle': not session.armed, 'session_id': follow['session_id']}
+                'idle': not session.armed and not passage.id, 'session_id': passage.id or follow['session_id']}
 
 
 @app.get('/status')
@@ -532,18 +746,212 @@ def status():
                            'image_age_s': age if observation_time else None,
                            'lidar_age_s': now - sensors.lidar.at if sensors and sensors.lidar else None,
                            'trial_block_reason': None},
-                       control_ready=control_link['ready'], control_error=control_link['error'],
+                       control_ready=health_view(now)['ready'], control_error=control_link['error'],
                        battery_voltage=control_link.get('battery_voltage'), battery=control_link.get('battery', {}),
                        actuator={'sent': control_link.get('sent'), 'odometry': health_view(now).get('odometry')},
                        video=state['frame'] is not None, view_only=VIEW_ONLY,
                        backend='robot' if EDGE_MODEL else 'wsl', detect_ms=state['detect_ms'], version=VERSION,
+                       passage=passage.status(now), passage_commissioned=PASSAGE_COMMISSIONED,
+                       search=search.status() if search.active(passage.id) else None,
+                       search_available=gpu_supports_search and now-passage.heartbeat <= 2,
+                       search_commissioned=SEARCH_COMMISSIONED, patrol=patrol.status() if patrol else None,
+                       last_patrol=completed_patrol,
                        performance={'fps': round(fps, 2), 'latency_p95_ms': round(latencies[min(len(latencies)-1, int(len(latencies)*.95))], 1) if latencies else None,
+                                    'control_jitter_ms': state.get('control_jitter_ms'),
                                     'capture_fetch_ms': state.get('capture_fetch_ms'), 'capture_age_ms': state.get('capture_age_ms'),
                                     'worker_start_age_ms': state.get('worker_start_age_ms'), 'worker_end_age_ms': state.get('worker_end_age_ms'),
                                     'latency_basis': 'camera receive to control bridge acknowledgement'},
                        reid=state.get('reid', {}), calibration={'geometry': SETTINGS.geometry_verified,
                            'braking': SETTINGS.braking_verified, 'basis': '原厂模型，安装位置未改动'},
-                       events=list(session.events)[-10:], start_status=[START_SESSION, now, start_generation])
+                       events=list(session.events)[-10:], start_status=[BOOT_MARKER, now, start_generation])
+
+
+@app.post('/passage/start')
+@app.post('/search/start')
+def start_passage():
+    global arm_id, start_generation, patrol, completed_patrol
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {'error': '任务无效'}, 400
+    finding = request.path == '/search/start'
+    task = data.get('query' if finding else 'task')
+    execute = data.get('execute', False) if finding else data.get('execute')
+    if not isinstance(task, str) or not 1 <= len(task.strip()) <= 300 or type(execute) is not bool:
+        return {'error': '请输入 1～300 字的任务'}, 400
+    with motion_lock:
+        with lock:
+            now = time.monotonic()
+            mark = data.get('start_status')
+            if not (isinstance(mark, list) and len(mark) == 3 and mark[0] == BOOT_MARKER
+                    and mark[2] == start_generation and type(mark[1]) in (float, int) and now-2.5 <= mark[1] <= now):
+                return {'error': '页面状态已更新'}, 409
+            if not EDGE_MODEL or VIEW_ONLY or shutting_down or session.armed or passage.id:
+                return {'error': '请先停止已有会话'}, 409
+            if finding and (not gpu_supports_search or (execute and (not SEARCH_COMMISSIONED or not state['enabled']))):
+                return {'error': '需要在线找物服务；巡搜另需人物识别和实车停车验收'}, 409
+            if execute and not (PASSAGE_COMMISSIONED and health_view(now)['ready']):
+                return {'error': '实车停车验收或底盘就绪检查尚未通过'}, 409
+        try:
+            if finding and execute:
+                if not room_bridge('state')['pose']:
+                    return {'error':'请先载入房间地图并确认定位'}, 409
+                grid = load_grid()
+            lease = actuator_request('POST', '/arm', {})['arm_id'] if execute else None
+            with lock:
+                passage.start(task.strip(), execute, time.monotonic())
+                search.begin(passage.id if finding else None, task.strip() if finding else '')
+                if finding and execute:
+                    completed_patrol=None
+                    patrol = Patrol(grid,passage.id,nav_client)
+                arm_id = lease
+                start_generation += 1
+                return passage.status(time.monotonic())
+        except (KeyError, ValueError, RuntimeError, HTTPException, OSError) as exc:
+            if execute:
+                try:
+                    actuator_request('POST','/stop',{})
+                except (OSError,RuntimeError,ValueError,HTTPException):
+                    pass
+            return {'error': str(exc)}, 409
+
+
+@app.get('/passage/observation')
+def passage_observation():
+    with lock:
+        if passage.id and passage.id == brake_trial_id:
+            return {'error': '现场短测由车端控制'}, 409
+        try:
+            frame = passage.observe(time.monotonic())
+            if search.active(passage.id):
+                if patrol and not patrol.observing(time.monotonic()):
+                    return {'error':'等待停稳观察'}, 409
+                frame['kind'] = 'search'
+                frame['static_search'] = not passage.execute
+                frame['accepted_interpretation'] = search.accepted_interpretation
+                if not search.issue(frame, latest_search_sensors):
+                    return {'error': '等待选择候选'}, 409
+            return frame
+        except ValueError as exc:
+            return {'error': str(exc)}, 503
+
+
+@app.post('/passage/<operation>')
+def passage_worker(operation):
+    global gpu_supports_search
+    if operation not in ('heartbeat', 'decision', 'matches'):
+        return {}, 404
+    try:
+        key = GPU_KEY_FILE.read_bytes().strip()
+    except OSError:
+        return {'error': '电脑凭据未配置'}, 503
+    if len(key) < 32 or not secrets.compare_digest(key, request.headers.get('X-GPU-Key', '').encode()):
+        return {'error': '电脑身份校验失败'}, 403
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('worker'), str) or len(data['worker']) != 32:
+        return {'error': '电脑会话无效'}, 400
+    with lock:
+        now = time.monotonic()
+        if operation == 'heartbeat':
+            passage.beat(data['worker'], now)
+            gpu_supports_search = data.get('supports_search') is True
+            rtt = data.get('reply_ms')
+            if type(rtt) in (int, float) and 0 <= rtt < 60000:
+                passage.reply_ms = round(rtt, 1)
+        elif passage.id and passage.id == brake_trial_id:
+            return {'error': '现场短测不接受模型指令'}, 409
+        elif operation == 'matches':
+            if (not search.active(passage.id) or passage.id != data.get('session_id')
+                    or passage.worker != data['worker'] or now-passage.heartbeat > passage.link_timeout):
+                return {'error': '找物会话已失效'}, 409
+            try:
+                interpretation = data.get('interpretation', '')
+                if passage.execute and interpretation:
+                    raise ValueError('巡搜仅接受原描述的结果')
+                search.apply(data.get('observation_id'), data.get('boxes'), now,
+                             data.get('inference_ok') is True, interpretation)
+            except ValueError as exc:
+                return {'error': str(exc)}, 409
+        elif search.active(passage.id):
+            return {'error': '找物结果不能作为通行动作'}, 409
+        else:
+            try:
+                passage.decide(data, now)
+            except (ValueError, TypeError) as exc:
+                return {'error': str(exc)}, 409
+        return {'session_id': passage.id, 'reason': passage.reason, 'latency': passage.latency,
+                'static_search': search.active(passage.id) and not passage.execute}
+
+
+@app.get('/search/photo/<session_id>/<observation_id>')
+def search_photo(session_id, observation_id):
+    with lock:
+        if not search.active(passage.id) or session_id != passage.id or observation_id not in search.photos:
+            return '', 404
+        photo = search.photos[observation_id]
+    return Response(base64.b64decode(photo), mimetype='image/jpeg')
+
+
+@app.post('/search/select')
+def select_search_object():
+    data = request.get_json(silent=True)
+    with lock:
+        if not isinstance(data, dict) or not search.active(passage.id) or passage.id != data.get('session_id'):
+            return {'error': '找物会话已失效'}, 409
+        try:
+            search.select(data.get('observation_id'), data.get('index'), time.monotonic())
+        except ValueError as exc:
+            return {'error': str(exc)}, 409
+        return search.status()
+
+
+@app.post('/search/refine')
+def refine_search():
+    global start_generation, patrol
+    data = request.get_json(silent=True)
+    with motion_lock, lock:
+        if (not isinstance(data, dict) or not search.active(passage.id)
+                or (passage.execute and search.phase != 'ambiguous')
+                or data.get('session_id') != passage.id):
+            return {'error': '当前无法修改描述'}, 409
+        query = data.get('query')
+        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 300:
+            return {'error': '请输入有效物体描述'}, 400
+        now = time.monotonic()
+        if now-passage.heartbeat > passage.link_timeout:
+            return {'error': '等待电脑重连'}, 409
+        execute = passage.execute
+        grid = patrol.cover.grid if patrol else None
+        passage.stop(now, '更新描述')
+        patrol_cancel()
+        passage.start(query.strip(), execute, now)
+        search.begin(passage.id, query.strip())
+        if execute and grid:
+            patrol = Patrol(grid,passage.id,nav_client)
+        start_generation += 1
+        return search.status()
+
+
+@app.get('/room')
+def room_page():
+    return render_template('room.html') if EDGE_MODEL else ('',404)
+
+
+@app.route('/room/<operation>', methods=['GET','POST'])
+def room_maps(operation):
+    if not EDGE_MODEL or VIEW_ONLY:
+        return {'error':'仅车端提供房间地图'}, 409
+    try:
+        if request.method=='GET' and operation in ('map','state'):
+            return room_bridge(operation)
+        if request.method=='POST' and operation in ('mapping','save','localize','initial','idle'):
+            with motion_lock:
+                with lock:
+                    if session.armed or passage.id or shutting_down:
+                        return {'error':'请先停止当前任务'},409
+                return room_bridge(operation,request.get_json(silent=True) or {},15)
+        return {},404
+    except (OSError,ValueError,RuntimeError) as exc:
+        return {'error':str(exc)},409
 
 
 @app.get('/video')
@@ -568,7 +976,21 @@ def preview():
 
 
 if __name__ == '__main__':
+    # Control transitions may be logged while holding the state lock.
+    # Keep journal writes off the planner thread.
+    records = SimpleQueue()
+    listener = QueueListener(records, logging.StreamHandler())
+    for name in ('follow.events', __name__):
+        logger = logging.getLogger(name)
+        logger.addHandler(QueueHandler(records))
+        logger.propagate = False
+    listener.start()
     threading.Thread(target=capture, daemon=True).start()
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=refresh_health, daemon=True).start()
+    if not VIEW_ONLY:
+        threading.Thread(target=command_sender, daemon=True).start()
+        if EDGE_MODEL and hasattr(socket, 'SO_PEERCRED'):
+            threading.Thread(target=listen_brake_trial, daemon=True).start()
     threading.Thread(target=control_loop, daemon=True).start()
     app.run(host='127.0.0.1', port=VIEWER_PORT, threaded=True)

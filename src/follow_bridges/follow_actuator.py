@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
+import secrets
 import signal
 import socket
 import threading
@@ -44,6 +45,9 @@ class Actuator(Node):
         self.battery_sample = None
         self.battery = BatteryState()
         self.odometry = None
+        self.pose = None
+        self.arm_id = None
+        self.last_plan_at = 0.0
         self.sent = {"forward_mps": 0.0, "turn_rad_s": 0.0, "at": 0.0}
         self.stop_reason = "启动待机"
         self.create_subscription(
@@ -64,9 +68,13 @@ class Actuator(Node):
     def on_odometry(self, message):
         v = float(message.twist.twist.linear.x)
         w = float(message.twist.twist.angular.z)
+        p, q = message.pose.pose.position, message.pose.pose.orientation
+        yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        pose = (p.x, p.y, yaw)
         if math.isfinite(v) and math.isfinite(w):
             with self.lock:
                 self.odometry = (time.monotonic(), v, w)
+                self.pose = pose if all(math.isfinite(value) for value in pose) else None
 
     def _publish(self, forward, turn, now):
         message = Twist()
@@ -76,15 +84,19 @@ class Actuator(Node):
 
     def stop(self):
         with self.lock:
-            self.active = False
-            self.forward = 0.0
-            self.turn = 0.0
-            self.zero_until = time.monotonic() + STOP_BURST_S
-            self.stop_reason = "人工停止或控制器暂停"
-            self._publish(0.0, 0.0, time.monotonic())
+            self.arm_id = None
+            self._zero(time.monotonic())
+
+    def _zero(self, now):
+        self.active = False
+        self.forward = 0.0
+        self.turn = 0.0
+        self.zero_until = now + STOP_BURST_S
+        self.stop_reason = "人工停止或控制器暂停"
+        self._publish(0.0, 0.0, now)
 
     def _available_forward_mps(self, now):
-        return self.battery.status(now)["limit_mps"]
+        return min(SETTINGS.forward_ceiling_mps, self.battery.status(now)["limit_mps"])
 
     def arm(self):
         with self.lock:
@@ -92,13 +104,22 @@ class Actuator(Node):
                 raise RuntimeError("请先停止当前跟随")
             if not self.battery.arm(time.monotonic()):
                 raise RuntimeError(self.battery.status(time.monotonic())["reason"])
+            self.arm_id = secrets.token_hex(16)
+            self.last_plan_at = 0.
+            return self.arm_id
 
     def accept(self, payload):
         active = payload.get("active")
         if type(active) is not bool:
             raise ValueError("active must be a boolean")
         if not active:
-            self.stop()
+            with self.lock:
+                now = time.monotonic()
+                at = payload.get("plan_at")
+                if payload.get("arm_id") != self.arm_id or type(at) not in (int, float) or not math.isfinite(at):
+                    at = now
+                self.last_plan_at = max(self.last_plan_at, min(now, at))
+                self._zero(now)
             return
         forward = payload.get("forward_mps")
         turn = payload.get("turn_rad_s")
@@ -111,23 +132,32 @@ class Actuator(Node):
             raise RuntimeError("底盘 /cmd_vel 订阅端未就绪")
         with self.lock:
             now = time.monotonic()
+            plan_at = payload.get("plan_at")
+            if (not self.arm_id or payload.get("arm_id") != self.arm_id
+                    or type(plan_at) not in (int, float) or not math.isfinite(plan_at)
+                    or not self.last_plan_at < plan_at <= now or now - plan_at >= COMMAND_TIMEOUT_S):
+                raise RuntimeError("运动指令已失效")
             if self._available_forward_mps(now) <= 0:
                 raise RuntimeError(self.battery.status(now)["reason"])
+            if self.odometry is None or now - self.odometry[0] > 1.:
+                raise RuntimeError("等待新的底盘里程计")
             self.active = True
             self.forward = min(float(forward), self._available_forward_mps(now))
             self.turn = float(turn)
-            self.last_command = now
+            self.last_plan_at = self.last_command = plan_at
 
     def tick(self):
         now = time.monotonic()
         with self.lock:
-            permitted = self._available_forward_mps(now) > 0
+            odom_fresh = self.odometry is not None and now - self.odometry[0] <= 1.
+            permitted = self._available_forward_mps(now) > 0 and odom_fresh
             if self.active and now - self.last_command <= COMMAND_TIMEOUT_S and permitted:
                 self.forward = min(self.forward, self._available_forward_mps(now))
                 forward, turn = self.forward, self.turn
             else:
                 if self.active:
-                    self.stop_reason = "指令看门狗超时" if permitted else self.battery.status(now)["reason"]
+                    self.stop_reason = ("等待新的底盘里程计" if not odom_fresh else
+                                        "指令看门狗超时" if permitted else self.battery.status(now)["reason"])
                     self.active = False
                     self.forward = 0.0
                     self.turn = 0.0
@@ -147,17 +177,18 @@ class Actuator(Node):
             battery_status = self.battery.status(now)
             sent = dict(self.sent)
             odom = self.odometry
+            pose = self.pose
             reason = self.stop_reason
         voltage = round(battery[1], 2) if battery and now - battery[0] <= BATTERY_SAMPLE_TIMEOUT_S else None
         subscribers = self.publisher.get_subscription_count()
         return {"ok": subscribers > 0 and odom is not None and now - odom[0] <= 1.,
-                "subscribers": subscribers, "active": active, "command_age_s": age,
+                "subscribers": subscribers, "active": active, "command_age_s": age, "bridge_time": now,
                 "battery_voltage": voltage, "max_forward_mps": MAX_FORWARD_MPS,
                 "available_forward_mps": available_forward_mps,
                 "max_turn_rad_s": MAX_TURN_RAD_S, "battery": battery_status,
                 "version": VERSION, "sent": sent, "stop_reason": reason,
-                "odometry": ({"age_s": now - odom[0], "forward_mps": odom[1], "turn_rad_s": odom[2]}
-                             if odom else None)}
+                "odometry": ({"age_s": now - odom[0], "at": odom[0], "pose": pose,
+                              "forward_mps": odom[1], "turn_rad_s": odom[2]} if odom else None)}
 
 
 def handler(actuator):
@@ -198,14 +229,16 @@ def handler(actuator):
                     raise ValueError("request must be an object")
                 if self.path == "/command":
                     actuator.accept(payload)
+                    response = {"ok": True}
                 elif self.path == "/stop":
                     actuator.stop()
+                    response = {"ok": True}
                 elif self.path == "/arm":
-                    actuator.arm()
+                    response = {"ok": True, "arm_id": actuator.arm()}
                 else:
                     self.reply({"error": "not found"}, 404)
                     return
-                self.reply({"ok": True})
+                self.reply(response)
             except (ValueError, TypeError, json.JSONDecodeError) as exc:
                 self.reply({"error": str(exc)}, 400)
             except RuntimeError as exc:

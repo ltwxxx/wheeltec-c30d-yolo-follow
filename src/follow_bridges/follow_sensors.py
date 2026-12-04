@@ -21,7 +21,7 @@ from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from tf2_msgs.msg import TFMessage
 
 from .follow_settings import VERSION
-from .lidar_geometry import summarize_points
+from .lidar_geometry import sector_clearances, summarize_points
 
 
 SCAN_FRAME_WINDOW_S = 0.20
@@ -146,6 +146,7 @@ class Sensors(Node):
         self.depths = deque(maxlen=8)
         self.camera_info = None
         self.scan = None
+        self.navigation = None
         self.transforms = {}
         self.create_subscription(TFMessage, TRANSFORM_TOPIC, self.on_transform, 10)
         self.create_subscription(TFMessage, "/tf_static", self.on_transform_static, 10)
@@ -174,14 +175,18 @@ class Sensors(Node):
             self.camera_info = message
 
     def on_scan(self, scan):
+        received = time.monotonic()
         ranges = np.asarray(scan.ranges)
         valid = ranges[np.isfinite(ranges) & (ranges >= scan.range_min) & (ranges <= scan.range_max)]
         full_scan = len(ranges) >= 100 and abs(scan.angle_increment) * len(ranges) >= 6.0
         closest = float(valid.min()) if full_scan and len(valid) >= 10 else None
+        transform = self.transform_between("base_link", scan.header.frame_id) if full_scan else None
+        navigation = sector_clearances(scan, transform) if transform is not None else None
         with self.lock:
             if self.scan and stamp_ns(self.scan[2]) == stamp_ns(scan):
                 return
-            self.scan = (time.monotonic(), closest, scan)
+            self.scan = (received, closest, scan)
+            self.navigation = navigation
 
     def on_transform(self, message):
         with self.lock:
@@ -273,6 +278,7 @@ class Sensors(Node):
         with self.lock:
             colors, depths = list(self.colors), list(self.depths)
             info, scan = self.camera_info, self.scan
+            navigation = self.navigation
         now = time.monotonic()
         if allow_color_only:
             fresh_colors = [record for record in colors if now - record[0] <= 0.25]
@@ -322,7 +328,8 @@ class Sensors(Node):
                 encoded_depth = base64.b64encode(png).decode("ascii")
         now = time.monotonic()
         received_at = color_at if allow_color_only else min(color_at, depth_at)
-        return {"stamp": stamp, "age": now - received_at,
+        return {"stamp": stamp, "sectors": navigation if scan and abs(scan[0] - color_at) <= SCAN_FRAME_WINDOW_S else None,
+                "age": now - received_at,
                 "request_age": max(0.0, (requested_at if requested_at is not None else now) - received_at),
                 "gap_ms": round(gap * 1000, 1) if encoded_depth is not None else None,
                 "fx": info.k[0] / color.width, "cx": info.k[2] / color.width,

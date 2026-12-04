@@ -2,248 +2,319 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b111b">
-  <title>视觉跟随 · WHEELTEC 小车</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#192525">
+  <title>小车控制台 · WHEELTEC C30D</title>
   <style>
     :root {
-      color-scheme: dark;
-      --bg: #0b111b;
-      --panel: #121d2b;
-      --line: #29394b;
-      --text: #edf4fb;
-      --muted: #a5b5c8;
-      --accent: #65e7c4;
-      --warn: #ffd08a;
-      --danger: #ff9c9c;
+      color-scheme: light;
+      --page: #f1f3ee;
+      --paper: #fff;
+      --ink: #172724;
+      --muted: #58675f;
+      --line: #d5dcd3;
+      --deep: #192525;
+      --teal: #155647;
+      --lime: #c7f16f;
+      --good: #196344;
+      --warn: #835511;
+      --bad: #a53230;
+      --numeric: "IBM Plex Mono", Consolas, monospace;
     }
     *, *::before, *::after { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: radial-gradient(ellipse at 90% 0%, #152e37 0%, transparent 40rem), var(--bg);
-      color: var(--text);
-      font: 15px/1.55 system-ui, "Microsoft YaHei", sans-serif;
+    [hidden] { display: none !important; }
+    body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 "Inter", "Microsoft YaHei", system-ui, sans-serif; }
+    h1, h2, h3, p, dl, dd { margin: 0; }
+    button, input, select, textarea { font: inherit; }
+    button, summary, select { cursor: pointer; }
+    button, select, textarea, input[type="password"] { border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--paper); }
+    button { font-size: 14px; font-weight: 650; min-height: 42px; padding: 8px 13px; }
+    button:hover:enabled { border-color: var(--teal); }
+    button:disabled, select:disabled { cursor: default; color: #69736c; background: #eef1ec; border-color: #dce1da; }
+    :focus-visible { outline: 3px solid #16846a; outline-offset: 3px; }
+    .wrap { width: min(1456px, 100%); margin-inline: auto; padding-inline: clamp(16px, 3.8vw, 64px); }
+    .mast { color: #f4f7ed; background: var(--deep); border-bottom: 3px solid #afd96b; }
+    .mast-inner, .brand, .connection-group, .signals, .heading-row, .card-head, .head-meta, .stream-info,
+    .stream-id, .task-field, .control-footer, .device-row { display: flex; align-items: center; }
+    .mast-inner { min-height: 59px; justify-content: space-between; gap: 12px; }
+    .brand { gap: 11px; }
+    .brand-mark { display: inline-block; width: 28px; height: 24px; color: var(--lime); transform: skewX(-14deg); background: repeating-linear-gradient(90deg, currentColor 0 5px, transparent 5px 9px); clip-path: polygon(0 0,100% 0,100% 75%,65% 100%,0 100%); }
+    .brand strong { font: 800 clamp(16px, 2vw, 21px)/1 "Inter", Arial, sans-serif; letter-spacing: .06em; }
+    .product { color: #b4c3b8; font: 14px/1 var(--numeric); border-left: 1px solid #51615c; padding-left: 12px; }
+    .connection-group { gap: 18px; font-size: 13px; }
+    .signal { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+    .signal::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+    .signal[data-tone="good"], [data-tone="good"] { color: var(--good); }
+    .signal[data-tone="warn"], [data-tone="warn"] { color: var(--warn); }
+    .signal[data-tone="bad"], [data-tone="bad"] { color: var(--bad); }
+    .mast .signal { color: #c3cfc7; }
+    .mast [data-tone="good"] { color: #c3e9a3; }
+    .mast [data-tone="warn"] { color: #ffce80; }
+    .mast [data-tone="bad"] { color: #ffaaaa; }
+    .battery { display: inline-flex; gap: 9px; align-items: center; font-variant-numeric: tabular-nums; }
+    .battery-icon { position: relative; display: flex; width: 21px; height: 11px; padding: 2px; border: 1px solid currentColor; border-radius: 3px; }
+    .battery-icon::after { content: ""; position: absolute; right: -4px; top: 2px; width: 2px; height: 5px; background: currentColor; }
+    .battery-fill { width: 0; background: currentColor; }
+    main { padding-block: 28px 40px; }
+    .heading-row { justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
+    h1 { font-size: clamp(28px, 3vw, 41px); line-height: 1.14; letter-spacing: -.045em; font-weight: 780; }
+    .signals { flex-wrap: wrap; gap: 8px 18px; }
+    .dashboard { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(335px, 1fr); gap: 18px; align-items: start; }
+    .column { display: grid; min-width: 0; gap: 18px; }
+    .card { min-width: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); overflow: hidden; }
+    .card-head { justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; padding: 17px 20px; }
+    h2 { font-size: 19px; line-height: 1.3; letter-spacing: -.035em; }
+    .head-meta { gap: 8px; color: var(--muted); font-size: 13px; }
+    .stream { background: var(--deep); color: #f2f6ed; border-color: #233431; }
+    .stream .card-head { padding-block: 13px; }
+    .stream .head-meta { color: #d4decf; }
+    .live-mark { display: inline-flex; align-items: center; gap: 7px; }
+    .live-mark::before { content: ""; width: 6px; height: 6px; border: 1px solid #839087; border-radius: 50%; }
+    .live-mark[data-live="true"]::before { background: var(--lime); border-color: var(--lime); }
+    .viewport { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 2.05; background-color: #101918; background-image: radial-gradient(#2b3633 1px, transparent 1px); background-size: 12px 12px; overflow: hidden; }
+    .viewport img { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+    .video-placeholder { z-index: 1; padding: 8px 15px; border-radius: 5px; color: #e0e7db; background: #202d2b; font-size: 14px; }
+    .stream-info { justify-content: space-between; flex-wrap: wrap; gap: 5px 14px; padding: 10px 20px; color: #c3cec5; font-size: 12px; }
+    .stream-id { gap: 8px; }
+    .stream-id strong { font: 600 12px/1.4 var(--numeric); color: var(--lime); }
+    .metrics { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); background: #fff; color: var(--ink); padding-block: 15px; }
+    .metrics > div { padding-inline: clamp(10px,1.6vw,23px); }
+    .metrics > div + div { border-left: 1px solid var(--line); }
+    dt, .field-label { color: var(--muted); font-size: 13px; }
+    .metrics dd { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; font: 600 clamp(19px,2.15vw,31px)/1.25 var(--numeric); margin-top: 4px; letter-spacing: -.06em; }
+    .metrics small { font: 12px/1.2 var(--numeric); color: var(--muted); letter-spacing: 0; }
+    .control-body { padding: 0 20px 18px; }
+    .mode-switch { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); padding: 4px; gap: 4px; margin-bottom: 14px; border-radius: 9px; background: #eef1eb; }
+    .search-picture { position: relative; margin: 10px 0; background: var(--deep); }
+    .search-picture img { display: block; width: 100%; height: auto; }
+    .search-box { position: absolute; border: 2px solid #e1fe6c; background: transparent; color: white; min-height: 0; padding: 0; border-radius: 0; }
+    .search-box span { position: absolute; left: 0; top: 0; background: #193c30; padding: 0 4px; }
+    .mode-switch button { min-height: 36px; border: 1px solid transparent; background: transparent; color: var(--muted); }
+    .mode-switch button[aria-pressed="true"] { color: var(--teal); background: white; border-color: #d1dbce; box-shadow: 0 1px 2px #192a1f11; }
+    .field-label { display: block; margin-bottom: 5px; font-weight: 600; }
+    select, textarea, input[type="password"] { width: 100%; padding: 9px 10px; }
+    select { min-height: 43px; }
+    textarea { min-height: 64px; resize: vertical; vertical-align: top; }
+    .trial-mode { display: flex; align-items: center; gap: 7px; width: fit-content; padding-block: 7px; font-size: 13px; color: var(--muted); }
+    input[type="checkbox"] { accent-color: var(--teal); width: 16px; height: 16px; margin: 0; }
+    .launches { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 9px; }
+    .launches button { flex: 1 1 120px; }
+    .primary { background: var(--lime); border-color: #b2da63; color: #19341b; }
+    .primary:hover:enabled { background: #b9e967; }
+    .secondary { color: var(--teal); border-color: #aac4b5; }
+    .detection { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); margin-top: 14px; padding-top: 11px; font-size: 13px; }
+    .detection button, .device-row button { min-height: 36px; font-size: 13px; padding: 5px 10px; }
+    .notice { font-size: 13px; margin: 6px 0; color: var(--warn); overflow-wrap: anywhere; }
+    .task-field { justify-content: space-between; gap: 6px; margin-bottom: 5px; }
+    .task-field label { margin: 0; }
+    .decision { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); border-block: 1px solid var(--line); margin: 13px 0 7px; padding: 10px 0; gap: 6px; }
+    .decision dd { font-size: 16px; font-weight: 690; font-variant-numeric: tabular-nums; }
+    .timing { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .control-footer { gap: 10px; justify-content: space-between; background: #f7f8f4; border-top: 1px solid var(--line); padding: 12px 20px; }
+    .session-info { min-width: 0; }
+    .session-info strong { display: block; font-size: 14px; }
+    .session-info p { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .stop { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 8px; background: #fcebe8; color: var(--bad); border-color: #dfaaa2; }
+    .stop::before { content: ""; width: 9px; height: 9px; border-radius: 1px; background: currentColor; }
+    .stop:hover:enabled { border-color: var(--bad); background: #f9d9d4; }
+    .session-info #action-error { margin-top: 3px; color: var(--bad); }
+    .radar-body { display: grid; grid-template-columns: minmax(110px,.8fr) minmax(0,1.4fr); align-items: center; gap: clamp(10px,2vw,30px); padding: 0 20px 20px; }
+    .scope { display: grid; place-items: center; position: relative; height: 151px; overflow: hidden; border-radius: 9px; background-color: #1b302b; background-image: linear-gradient(#9cb49813 1px, transparent 1px), linear-gradient(90deg,#9cb49813 1px,transparent 1px); background-size: 16px 16px; }
+    .ring { position: absolute; width: 116px; height: 116px; border-radius: 50%; border: 2px solid #687c71; }
+    .ring::before { content: ""; position: absolute; inset: 15px; border: 1px dashed #657d6d; border-radius: 50%; }
+    .chassis { position: relative; width: 21px; height: 38px; border-radius: 6px 6px 3px 3px; background: #c4e4b0; box-shadow: -6px 0 0 -2px #6a8477, 6px 0 0 -2px #6a8477; }
+    .chassis::before { content: ""; position: absolute; top: -11px; left: 6px; width: 9px; height: 7px; background: #cbf178; clip-path: polygon(50% 0,100% 100%,0 100%); }
+    .chassis::after { content: ""; position: absolute; inset: 9px 3px 15px; border-radius: 2px; background: #486354; }
+    .ranges { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px 14px; }
+    .ranges > div { border-left: 2px solid #d8e0d2; padding-left: 10px; }
+    .ranges dd { font: 600 20px/1.25 var(--numeric); margin: 2px 0; }
+    .ranges small { display: block; margin-top: 3px; color: var(--muted); font: 12px/1.4 "Microsoft YaHei", sans-serif; }
+    .ranges [data-inside="true"] dd, .ranges [data-inside="true"] small { color: var(--bad); }
+    .telemetry { display: grid; padding: 0 20px 10px; }
+    .telemetry > div { display: grid; grid-template-columns: minmax(90px,.85fr) minmax(0,1.8fr); align-items: baseline; gap: 12px; border-top: 1px solid #e5e9e2; padding-block: 9px; font-size: 13px; }
+    .telemetry dd { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    .devices { margin-top: 18px; }
+    .device-row { justify-content: space-between; gap: 12px; padding: 12px 20px; flex-wrap: wrap; }
+    details { flex: 1 1 200px; }
+    summary { font-weight: 650; font-size: 14px; width: fit-content; }
+    .operation-note { margin-top: 8px; color: var(--muted); font-size: 13px; }
+    .operation-note p + p { margin-top: 4px; }
+    dialog { width: min(395px, calc(100% - 32px)); border: 1px solid var(--line); border-radius: 12px; color: var(--ink); padding: 24px; }
+    dialog::backdrop { background: #11251fc2; }
+    dialog h2, dialog p, dialog input { margin-bottom: 12px; }
+    dialog p { color: var(--muted); font-size: 14px; }
+    .dialog-actions { display: flex; justify-content: end; gap: 8px; }
+    @media (max-width: 850px) {
+      .dashboard { grid-template-columns: minmax(0,1.3fr) minmax(290px,1fr); gap: 12px; }
+      .card-head, .control-footer, .device-row { padding-inline: 14px; }
+      .control-body, .radar-body, .telemetry { padding-inline: 14px; }
+      .radar-body { grid-template-columns: minmax(75px,.65fr) minmax(0,1.3fr); }
     }
-    button, select { font: inherit; }
-    button, select, .badge { border-radius: 10px; }
-    button, select { min-height: 46px; }
-    button { cursor: pointer; transition: background-color .15s, border-color .15s; }
-    button:disabled, select:disabled { cursor: default; }
-    :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-    .shell { width: min(1440px, calc(100% - 64px)); margin: 0 auto; }
-    .topbar { border-bottom: 1px solid var(--line); background: #0b111bd9; }
-    .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 64px; }
-    .brand { display: flex; align-items: center; gap: 11px; font-weight: 700; letter-spacing: .04em; }
-    .brand-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--accent); color: #0b261f; }
-    .brand-icon svg { width: 22px; height: 22px; }
-    main { padding-block: 28px 32px; }
-    .intro { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 22px; }
-    .eyebrow { margin: 0 0 4px; color: var(--accent); font-size: 11px; font-weight: 800; letter-spacing: .18em; }
-    h1, h2, p { margin: 0; }
-    h1 { font-size: clamp(28px, 4vw, 44px); line-height: 1.12; letter-spacing: -.03em; }
-    h2 { font-size: 16px; font-weight: 720; }
-    .signals { display: flex; flex-wrap: wrap; gap: 6px; }
-    .badge { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line); background: #141f2c; padding: 4px 9px; font-size: 12px; color: var(--muted); white-space: nowrap; }
-    .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-    .badge[data-tone="good"] { color: var(--accent); border-color: #306457; background: #122b29; }
-    .badge[data-tone="warn"] { color: var(--warn); border-color: #614d34; background: #2b241d; }
-    .badge[data-tone="bad"] { color: var(--danger); border-color: #683d4a; background: #321e29; }
-    .battery-badge::before { display: none; }
-    .battery-icon {
-      position: relative;
-      display: inline-flex;
-      width: 19px;
-      height: 10px;
-      border: 1px solid currentColor;
-      border-radius: 3px;
-      padding: 1px;
-      margin-right: 2px;
-    }
-    .battery-icon::after {
-      content: "";
-      position: absolute;
-      right: -4px;
-      top: 2px;
-      width: 2px;
-      height: 4px;
-      border-radius: 1px;
-      background: currentColor;
-    }
-    .battery-fill { width: 0; border-radius: 1px; background: currentColor; }
-    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); gap: 16px; align-items: start; }
-    .panel { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 12px 28px #02060c40; }
-    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 54px; padding: 10px 16px; }
-    .camera { overflow: hidden; }
-    .viewport {
-      position: relative;
-      display: grid;
-      place-items: center;
-      aspect-ratio: 4 / 3;
-      max-height: 58vh;
-      background: #080e16;
-      border-block: 1px solid var(--line);
-      overflow: hidden;
-    }
-    .viewport img { position: absolute; width: 100%; height: 100%; object-fit: contain; color: transparent; }
-    .video-placeholder {
-      z-index: 1;
-      padding: 12px 18px;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: #0b1521e8;
-      color: var(--muted);
-      text-align: center;
-    }
-    .camera-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 16px; padding: 12px 16px; }
-    .muted { color: var(--muted); font-size: 13px; }
-    .controls { padding: 16px; }
-    .controls h2 { margin-bottom: 12px; }
-    .section-label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; }
-    select { width: 100%; padding: 8px 12px; border: 1px solid #41546a; background: #0c1521; color: var(--text); }
-    select:disabled { color: var(--muted); }
-    .status-line { min-height: 48px; padding-top: 9px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-    .status-line[data-tone="good"] { color: var(--accent); }
-    .status-line[data-tone="warn"] { color: var(--warn); }
-    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .actions button { padding: 9px 6px; font-weight: 760; border: 1px solid transparent; }
-    #start { background: var(--accent); color: #0c2b22; }
-    #start:hover:not(:disabled) { background: #9af5dd; }
-    #start:disabled { background: #263545; color: #a5b5c8; border-color: #394b60; }
-    #stop { background: #351f2b; color: #ffd1d1; border-color: #754657; }
-    #stop:hover { background: #53303e; border-color: #b16f7c; }
-    #start-unlocked { width: 100%; margin-top: 8px; color: #a7f3dd; background: #183b37; border: 1px solid #43736b; }
-    #start-unlocked:hover:not(:disabled) { background: #215049; }
-    #start-unlocked:disabled { color: var(--muted); }
-    #detection-toggle { width: 100%; margin-top: 8px; color: var(--text); background: #1b2a3b; border: 1px solid var(--line); padding-inline: 8px; }
-    #detection-toggle:hover:not(:disabled) { background: #25394e; }
-    #detection-toggle:disabled { color: var(--muted); }
-    #shutdown-host { width: 100%; margin-top: 8px; color: #b5c3d2; background: transparent; border: 1px solid var(--line); font-size: 13px; }
-    #shutdown-host:hover { color: #ffd1d1; border-color: #754657; }
-    .panel, .controls { min-width: 0; }
-    .telemetry { margin-top: 16px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #0e1824; }
-    .telemetry dt { margin-top: 8px; }
-    .telemetry dt:first-child { margin-top: 0; }
-    .telemetry dd { font-size: 13px; font-weight: 500; line-height: 1.6; white-space: normal; overflow-wrap: anywhere; color: var(--text); }
-    #action-error { margin-top: 10px; color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
-    .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 16px 0 0; }
-    .metrics div { border: 1px solid var(--line); border-radius: 10px; background: #0e1824; padding: 8px; }
-    dt { color: var(--muted); font-size: 12px; }
-    dd { margin: 3px 0 0; font-size: clamp(17px, 2vw, 22px); font-weight: 740; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: 1.2; }
-    dd small { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); font-weight: 500; }
-    .operation-note { margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--line); }
-    .operation-note strong { color: var(--text); font-variant-numeric: tabular-nums; }
-    .operation-note p + p { margin-top: 5px; }
-    .trial-mode { display: block; margin: 0 0 10px; font-size: 14px; }
-    .trial-mode input { margin: 0 6px 0 0; }
-    .trial-hint { margin: 0 0 10px; color: var(--warn); font-size: 13px; }
-    @media (max-width: 900px) {
-      .shell { width: calc(100% - 32px); }
-      main { padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
-      .workspace { grid-template-columns: 1fr; }
-      .viewport { max-height: 43vh; }
-      .actions {
-        position: fixed;
-        z-index: 2;
-        inset: auto 0 0;
-        padding: 9px 16px calc(9px + env(safe-area-inset-bottom));
-        background: #0e1824;
-        border-top: 1px solid var(--line);
-        box-shadow: 0 -6px 24px #02060c55;
-      }
+    @media (max-width: 700px) {
+      main { padding-block: 20px calc(106px + env(safe-area-inset-bottom)); }
+      .mast-inner { min-height: 52px; }
+      .brand { gap: 7px; }
+      .brand-mark { width: 20px; height: 19px; background-size: 8px; }
+      .product { padding-left: 7px; font-size: 12px; }
+      .connection-group { gap: 9px; font-size: 11px; }
+      .mast .signal { font-size: 11px; gap: 4px; }
+      .battery { gap: 6px; }
+      .heading-row { align-items: start; margin-bottom: 14px; }
+      .signals { gap: 8px 12px; }
+      .dashboard { grid-template-columns: minmax(0,1fr); }
+      .column { display: contents; }
+      .stream { order: 0; }
+      .tasks { order: 1; }
+      .radar { order: 2; }
+      .telemetry-card { order: 3; }
+      .viewport { aspect-ratio: 1.65; }
+      .control-footer { position: fixed; inset: auto 0 0; z-index: 5; padding: 9px max(16px,env(safe-area-inset-right)) calc(9px + env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left)); box-shadow: 0 -2px 12px #1b312119; }
+      .session-info p { max-height: 2.9em; line-height: 1.4; overflow: auto; }
+      .radar-body { grid-template-columns: minmax(94px,.8fr) minmax(0,1.4fr); }
+      .scope { height: 128px; }
+      .stream-info { padding-inline: 14px; }
     }
     @media (max-width: 420px) {
-      .shell { width: calc(100% - 20px); }
-      main { padding-top: 20px; }
-      .controls { padding: 12px; }
+      .mast-inner { flex-wrap: wrap; gap: 4px 8px; padding-block: 8px; }
+      .mast .connection-group { flex-wrap: wrap; }
+      .heading-row { display: grid; }
+      .metrics { padding-block: 11px; }
+      .scope .ring { width: 84px; height: 84px; }
     }
-    @media (prefers-reduced-motion: reduce) { button { transition: none; } }
   </style>
 </head>
 <body>
-  <header class="topbar">
-    <div class="shell nav">
-      <div class="brand">
-        <span class="brand-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="11" rx="3"/><path d="M12 3v3M7 17v3m10-3v3M8 11h.01m8 0h.01M10 14h4"/></svg>
-        </span>
-        WHEELTEC 小车
+  <header class="mast">
+    <div class="wrap mast-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><strong>WHEELTEC</strong><span class="product">C30D</span></div>
+      <div class="connection-group">
+        <span class="signal" id="connection">正在连接</span>
+        <span class="battery" id="battery-state"><span class="battery-icon" aria-hidden="true"><span class="battery-fill" id="battery-fill"></span></span><span id="battery-label">电池 —%</span></span>
       </div>
-      <span class="badge" id="connection">正在连接</span>
     </div>
   </header>
-  <main class="shell">
-    <div class="intro">
-      <div>
-        <p class="eyebrow">ROBOT CONTROL</p>
-        <h1>视觉跟随</h1>
-      </div>
-      <div class="signals" aria-label="设备状态">
-        <span class="badge" id="video-state">画面等待中</span>
-        <span class="badge" id="depth-state">雷达等待中</span>
-        <span class="badge" id="control-state">底盘等待中</span>
-        <span class="badge battery-badge" id="battery-state">
-          <span class="battery-icon" aria-hidden="true"><span class="battery-fill" id="battery-fill"></span></span>
-          <span id="battery-label">电池 —%</span>
-        </span>
+  <main class="wrap">
+    <div class="heading-row">
+      <h1>小车控制台</h1>
+      <div class="signals" aria-label="传感器与底盘状态">
+        <span class="signal" id="video-state">相机等待中</span><span class="signal" id="depth-state">雷达等待中</span><span class="signal" id="control-state">底盘等待中</span>
       </div>
     </div>
-    <div class="workspace">
-      <section class="panel camera" aria-labelledby="camera-title">
-        <header class="panel-head">
-          <h2 id="camera-title">实时画面</h2>
-          <span class="badge" id="track-count">0 个跟踪目标</span>
-        </header>
+    <div class="dashboard">
+      <div class="column">
+      <section class="card stream" aria-labelledby="camera-title">
+        <header class="card-head"><h2 id="camera-title">前视相机</h2><span class="head-meta live-mark" id="track-count">等待跟踪数据</span></header>
         <div class="viewport">
           <img id="video" {% if edge %}data-snapshots="1"{% else %}src="/video"{% endif %} alt="小车前方实时画面">
           <p id="video-placeholder" class="video-placeholder">正在连接小车相机…</p>
         </div>
-        <footer class="camera-footer">
-          <span id="status" class="muted">正在获取识别状态…</span>
-          <span class="muted">{{ '车端 YOLO11n · 人物跟踪' if edge else 'YOLO · BoT-SORT Re-ID' }}</span>
-        </footer>
-      </section>
-      <section class="panel controls" aria-labelledby="controls-title">
-        <h2 id="controls-title">跟随控制</h2>
-        <label class="section-label" for="target">跟随目标</label>
-        <select id="target" disabled><option value="">自动选择人物</option></select>
-        <p class="trial-hint" id="target-hint" hidden></p>
-        <p class="status-line" id="follow-status" role="status">等待连接</p>
-        {% if edge %}
-        <label class="trial-mode"><input type="checkbox" id="local-trial">车端试跑（最多 {{ trial_seconds }} 秒）</label>
-        <p class="trial-hint" id="trial-hint" hidden></p>
-        {% endif %}
-        <div class="actions">
-          <button type="button" id="start" disabled>启动普通跟随</button>
-          <button type="button" id="stop">停止跟随</button>
-        </div>
-        {% if edge %}
-        <button type="button" id="start-unlocked" disabled>启动不认主跟随</button>
-        {% endif %}
-        <button type="button" id="detection-toggle" disabled>开启人物识别</button>
-        {% if edge %}<button type="button" id="shutdown-host">关闭车载主机</button>{% endif %}
-        <p id="action-error" role="alert" hidden></p>
+        <div class="stream-info"><span class="stream-id"><strong id="stream-fps">— FPS</strong>{{ 'YOLO11n' if edge else 'YOLO · BoT-SORT' }}</span><span id="status">正在读取识别状态…</span></div>
         <dl class="metrics">
-          <div><dt id="distance-label">目标距离</dt><dd><span id="distance">—</span><small>m</small></dd></div>
-          <div><dt>计划前进</dt><dd><span id="forward">—</span><small>m/s</small></dd></div>
-          <div><dt>计划转向</dt><dd><span id="turn">—</span><small>rad/s</small></dd></div>
+          <div><dt id="distance-label">车头到人物</dt><dd><span id="distance">—</span><small>m</small></dd></div>
+          <div><dt>跟随计划前进</dt><dd><span id="forward">—</span><small>m/s</small></dd></div>
+          <div><dt>跟随计划转向</dt><dd><span id="turn">—</span><small>rad/s</small></dd></div>
         </dl>
-        <dl class="telemetry" style="font-size:13px;line-height:1.8;color:var(--muted)">
-          <dt>模式 / 运行状态</dt><dd id="mode-state">—</dd>
-          <dt>测距与限速</dt><dd id="range-state">—</dd>
-          <dt>下发 / 底盘反馈</dt><dd id="speed-state">—</dd>
-          <dt>数据与识别性能</dt><dd id="health-detail">—</dd>
-        </dl>
-        <div class="operation-note muted">
-          <p>最高 <strong>{{ "%.2f"|format(max_speed) }} m/s</strong> · 车头停车净距 <strong>{{ "%.2f"|format(follow_distance) }} m</strong></p>
-          <p>车端自主运行：启动后关闭网页仍会继续跟随。重新打开页面可查看或停止当前会话。</p>
+      </section>
+      {% if edge %}
+      <section class="card radar" aria-labelledby="radar-title">
+        <header class="card-head"><h2 id="radar-title">四向雷达净距</h2><span class="head-meta">单位 m · 车头朝上</span></header>
+        <div class="radar-body">
+          <div class="scope" aria-hidden="true"><span class="ring" id="sector-ring"></span><span class="chassis"></span></div>
+          <dl class="ranges">
+            {% for side, label in [('front', '前方'), ('left', '左侧'), ('right', '右侧'), ('rear', '后方')] %}
+            <div><dt>{{ label }}</dt><dd><span id="range-{{ side }}">—</span><small id="coverage-{{ side }}">等待扫描</small></dd></div>
+            {% endfor %}
+          </dl>
+        </div>
+      </section>
+      {% endif %}
+      </div>
+      <div class="column">
+      <section class="card tasks" aria-labelledby="controls-title">
+        <header class="card-head"><h2 id="controls-title">任务控制</h2></header>
+        <div class="control-body">
           {% if edge %}
-          <p>雷达优先测距。无可信人物回波时仅允许远距离低速辅助；接近人物或雷达过期时停车等待。</p>
-          <p>短暂丢人或遇障会停车并保留会话，条件恢复后继续。电量和制动标定会影响当前限速。</p>
-          <p>试跑限速 {{ "%.2f"|format(trial_speed) }} m/s。网页断开时车端仍会执行，最晚到时停车。试跑时请在车旁看护。</p>
+          <div class="mode-switch" role="group" aria-label="切换任务面板">
+            <button id="mode-follow" aria-pressed="true" aria-controls="follow-pane" type="button">人物跟随</button>
+            <button id="mode-passage" aria-pressed="false" aria-controls="passage-pane" type="button">多模态通行</button>
+            <button id="mode-search" aria-pressed="false" aria-controls="search-pane" type="button">找物</button>
+          </div>
+          {% endif %}
+          <section id="follow-pane" aria-label="人物跟随">
+            <label class="field-label" for="target">跟随目标</label>
+            <select id="target" disabled><option value="">自动选择人物</option></select>
+            <p class="notice" id="target-hint" hidden></p>
+            {% if edge %}
+            <label class="trial-mode"><input type="checkbox" id="local-trial">限时试跑 · 最多 {{ trial_seconds }} 秒</label>
+            <p class="notice" id="trial-hint" hidden></p>
+            {% endif %}
+            <div class="launches">
+              <button type="button" class="primary" id="start" disabled>启动普通跟随</button>
+              {% if edge %}<button type="button" class="secondary" id="start-unlocked" disabled>启动不认主跟随</button>{% endif %}
+            </div>
+            <div class="detection"><span>人物识别</span><button type="button" id="detection-toggle" disabled>开启人物识别</button></div>
+          </section>
+          {% if edge %}
+          <section id="passage-pane" aria-label="多模态通行" hidden>
+            <div class="task-field"><label class="field-label" for="passage-task">通行任务</label><span class="signal" id="gpu-state">等待 3090</span></div>
+            <textarea id="passage-task" rows="2" maxlength="300">前方空旷就缓慢前进，遇到箱子朝有空间的一侧转。</textarea>
+            <div class="launches"><button type="button" class="primary" id="passage-watch" disabled>开始只观察</button><button type="button" class="secondary" id="passage-drive" hidden disabled>启动短程通行</button></div>
+            <dl class="decision">
+              <div><dt>模型建议</dt><dd id="suggestion">—</dd></div><div><dt>底盘指令</dt><dd id="actual-action">—</dd></div><div><dt>总延迟</dt><dd id="total-latency">—</dd></div>
+            </dl>
+            <p class="timing" id="timing">等待推理数据</p>
+          </section>
+          <section id="search-pane" aria-label="找物" hidden>
+            <label class="field-label" for="search-query">寻找什么物体？</label>
+            <textarea id="search-query" rows="2" maxlength="300" placeholder="例如：帮我找右边那把黑色凳子"></textarea>
+            <div class="launches"><button type="button" class="primary" id="search-start" disabled>开始静止找物</button><button type="button" id="search-patrol" hidden disabled>巡搜房间并靠近</button></div>
+            <p class="notice" id="search-message">等待任务</p>
+            <p class="timing" id="search-interpretation" hidden></p>
+            <div class="search-picture" id="search-picture" hidden></div>
+            <p class="timing" id="search-reading"></p>
+            <a href="/room">房间地图与禁入区</a>
+          </section>
           {% endif %}
         </div>
+        <div class="control-footer">
+          <div class="session-info"><strong id="session-name">当前会话</strong><p id="follow-status" role="status">等待连接</p><p id="action-error" role="alert" hidden></p></div>
+          <button type="button" class="stop" id="stop">停止当前任务</button>
+        </div>
       </section>
+      <section class="card telemetry-card" aria-labelledby="data-title">
+        <header class="card-head"><h2 id="data-title">运行遥测</h2><span class="head-meta" id="version"></span></header>
+        <dl class="telemetry">
+          <div><dt>模式与状态</dt><dd id="mode-state">—</dd></div>
+          <div><dt>跟随测距与限速</dt><dd id="range-state">—</dd></div>
+          <div><dt>下发 / 实际前进</dt><dd id="speed-state">—</dd></div>
+          <div><dt>识别与控制性能</dt><dd id="health-detail">—</dd></div>
+        </dl>
+      </section>
+      </div>
     </div>
+    <aside class="card devices" aria-label="设备与运行说明">
+      <div class="device-row">
+        <details><summary>运行参数与说明</summary>
+          <div class="operation-note">
+            <p>设置最高速度 {{ "%.2f"|format(max_speed) }} m/s，车头停车净距 {{ "%.2f"|format(follow_distance) }} m。电量和制动标定会影响当前限速。</p>
+            <p>跟随启动后由车端自主运行，关闭网页后仍会继续。重新打开页面可停止会话。</p>
+            {% if edge %}
+            <p>跟随优先采用雷达测距，远距离可用画面低速辅助。近距离缺少可靠回波、丢失人物或遇障时，车端停车等待。</p>
+            <p>试跑限速 {{ "%.2f"|format(trial_speed) }} m/s，最晚到时停车。试跑期间请在车旁看护。</p>
+            <p>四向净距按车体保守外廓计算。覆盖数表示本区有有效回波的角度格数。只观察模式显示模型建议，底盘保持停车。</p>
+            {% endif %}
+          </div>
+        </details>
+        {% if edge %}<button type="button" id="shutdown-host">关闭车载主机</button>{% endif %}
+      </div>
+    </aside>
+    {% if edge %}
+    <dialog id="shutdown-dialog" aria-labelledby="shutdown-title"><form method="dialog">
+      <h2 id="shutdown-title">关闭车载主机</h2><p>车端将先停止任务，确认底盘静止后关机。电池总开关需手动关闭。</p>
+      <label class="field-label" for="shutdown-key">车端关机授权码</label><input type="password" id="shutdown-key" autocomplete="off" required>
+      <div class="dialog-actions"><button type="submit" value="cancel" formnovalidate autofocus>取消</button><button type="submit" class="stop" value="shutdown">确认关机</button></div>
+    </form></dialog>
+    {% endif %}
   </main>
   <script>
     const get = id => document.getElementById(id);
@@ -257,7 +328,8 @@
     const video = get('video');
     const snapshots = video.dataset.snapshots === '1';
     const useAutoTarget = () => snapshots && !target.value;
-    const pageId = sessionStorage.getItem('wheeltec.followPage') || crypto.randomUUID();
+    const pageId = sessionStorage.getItem('wheeltec.followPage') ||
+      (crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2,'0')).join(''));
     sessionStorage.setItem('wheeltec.followPage', pageId);
     let pageState;
     let refreshing = false;
@@ -266,8 +338,41 @@
     let backendSession;
     let previewRequest;
     let previewUrl;
+    let previewReceived = -Infinity;
+    let paneChosen = false;
     let followSequence = 0;
     const nextFollowSequence = () => (followSequence = Math.max(Date.now(), followSequence + 1));
+
+    function selectPane(mode) {
+      if (!get('mode-passage')) return;
+      for (const name of ['follow', 'passage', 'search']) {
+        get('mode-' + name).setAttribute('aria-pressed', String(name === mode));
+        get(name + '-pane').hidden = name !== mode;
+      }
+    }
+
+    for (const name of ['follow', 'passage', 'search']) {
+      get('mode-' + name)?.addEventListener('click', () => {
+        paneChosen = true;
+        selectPane(name);
+      });
+    }
+
+    const formatted = (value, places) => Number.isFinite(value) ? value.toFixed(places) : '—';
+    const milliseconds = value => Number.isFinite(value) ? Math.round(value) + ' ms' : '—';
+    const followActive = s => Boolean(s?.follow.automatic || s?.follow.target != null);
+
+    function renderCamera() {
+      const s = pageState;
+      const received = !snapshots || performance.now() - previewReceived < 2100;
+      const fresh = s?.video && received && (s.sensors.image_age_s == null || s.sensors.image_age_s < 2);
+      video.hidden = !fresh;
+      const placeholder = get('video-placeholder');
+      placeholder.hidden = Boolean(fresh);
+      placeholder.textContent = s ? '等待新的相机画面…' : '正在连接小车相机…';
+      get('track-count').dataset.live = String(Boolean(fresh));
+      signal('video-state', s ? (fresh ? '相机在线' : '相机等待中') : '相机未知', s ? (fresh ? 'good' : 'warn') : '');
+    }
 
     function signal(id, text, tone) {
       const badge = get(id);
@@ -381,23 +486,59 @@
 
     function showPlan() {
       const follow = pageState?.follow;
+      const passage = pageState?.passage;
       const meters = follow?.target === null && !follow?.unlocked ?
         pageState.distances_m[target.value] : follow?.distance_m;
-      get('distance-label').textContent = '车头净距';
-      get('distance').textContent = meters == null ? '—' : meters.toFixed(2);
-      get('forward').textContent = follow ? follow.forward_mps.toFixed(3) : '—';
-      get('turn').textContent = follow ? follow.turn_rad_s.toFixed(3) : '—';
+      get('distance').textContent = formatted(meters, 2);
+      get('forward').textContent = formatted(passage?.session_id ? null : follow?.forward_mps, 3);
+      get('turn').textContent = formatted(passage?.session_id ? null : follow?.turn_rad_s, 3);
       const labels = {idle:'待机', confirming:'确认目标', following:'跟随中', arrived:'到达距离',
         waiting_person:'等待人物', waiting_corridor:'等待通道', fault_paused:'故障暂停', manual_stop:'人工停止'};
-      get('mode-state').textContent = follow ? (follow.unlocked ? '不认主跟随' : '普通跟随') + ' · ' + (labels[follow.state] || follow.state) : '—';
-      get('range-state').textContent = follow ? ({lidar:'雷达', visual:'画面辅助', none:'等待测距'}[follow.source] || '等待测距') +
+      const sessionName = pageState?.search ? (pageState.patrol ? '房间巡搜' : '静止找物') : passage?.session_id ? (passage.execute ? '多模态短程通行' : '多模态只观察') :
+        followActive(pageState) ? (follow.unlocked ? '不认主跟随' : '普通跟随') : pageState ? '当前无任务' : '会话状态未知';
+      get('session-name').textContent = sessionName;
+      get('mode-state').textContent = passage?.session_id ? sessionName + ' · ' + (pageState.search?.reason || passage.reason) :
+        follow ? (followActive(pageState) ? sessionName + ' · ' : '') + (labels[follow.state] || follow.state) : '—';
+      get('range-state').textContent = follow && !passage?.session_id ? ({lidar:'雷达', visual:'画面辅助', none:'等待测距'}[follow.source] || '等待测距') +
         ' · ' + (follow.limit_mps ?? 0).toFixed(2) + ' m/s · ' + follow.limit_reason : '—';
       const sent = pageState?.actuator?.sent, odom = pageState?.actuator?.odometry;
-      get('speed-state').textContent = (sent?.forward_mps ?? 0).toFixed(3) + ' / ' +
-        (odom && odom.age_s < 1 ? odom.forward_mps.toFixed(3) : '—') + ' m/s';
+      get('speed-state').textContent = formatted(sent?.forward_mps, 3) + ' / ' +
+        formatted(odom?.age_s < 1 ? odom.forward_mps : null, 3) + ' m/s';
       const p = pageState?.performance;
-      get('health-detail').textContent = p ? p.fps + ' FPS · 延迟 P95 ' + (p.latency_p95_ms ?? '—') + ' ms · v' + pageState.version +
+      get('version').textContent = pageState?.version ? 'v' + pageState.version : '';
+      get('stream-fps').textContent = formatted(p?.fps, 1) + ' FPS';
+      get('health-detail').textContent = p ? '延迟 P95 ' + milliseconds(p.latency_p95_ms) +
         (pageState.calibration?.braking ? '' : ' · 制动实测待完成') : '—';
+    }
+
+    const directions = {front:'Top', left:'Left', right:'Right', rear:'Bottom'};
+    function renderPassage(p, sent) {
+      const active = Boolean(p?.session_id);
+      const latency = active ? p.latency : null;
+      const names = {stop:'停车',forward:'前进',left:'左转',right:'右转'};
+      const hasSpeed = Number.isFinite(sent?.forward_mps) && Number.isFinite(sent?.turn_rad_s);
+      const actual = !hasSpeed ? '—' : sent.forward_mps > 0 ? '前进' : sent.forward_mps < 0 ? '后退' :
+        sent.turn_rad_s > 0 ? '左转' : sent.turn_rad_s < 0 ? '右转' : '停车';
+      signal('gpu-state', p?.online ? '3090 在线' : '等待 3090', p?.online ? 'good' : 'warn');
+      const task = get('passage-task');
+      task.readOnly = active;
+      if (active && task.value !== p.task) task.value = p.task;
+      get('suggestion').textContent = latency?.total_ms != null ? names[p.suggestion] || '—' : '—';
+      get('actual-action').textContent = actual;
+      get('total-latency').textContent = milliseconds(latency?.total_ms);
+      get('timing').textContent = latency?.total_ms != null ? '取帧 ' + milliseconds(latency.fetch_ms) +
+        ' · 推理 ' + milliseconds(latency.infer_ms) + ' · 回传往返 ' + milliseconds(p.reply_ms) : '等待本次任务的推理结果';
+      for (const [side, border] of Object.entries(directions)) {
+        const sector = p?.sectors?.[side];
+        const measured = Number.isFinite(sector?.clearance_m);
+        const complete = measured && sector.total_bins > 0 && sector.covered_bins === sector.total_bins;
+        const inside = measured && sector.clearance_m < 0;
+        const reading = get('range-' + side);
+        reading.textContent = formatted(sector?.clearance_m, 2);
+        reading.closest('dl > div').dataset.inside = String(inside);
+        get('coverage-' + side).textContent = sector ? (inside ? '外廓内 · ' : '覆盖 ') + sector.covered_bins + '/' + sector.total_bins : '等待扫描';
+        get('sector-ring').style['border' + border + 'Color'] = !sector ? '#687c71' : inside ? '#ffa59a' : complete ? '#b4db84' : '#edb771';
+      }
     }
 
     function updateButtons() {
@@ -405,7 +546,15 @@
       const trialSelected = trial?.checked === true;
       const trialBlocked = s?.sensors.trial_block_reason;
       const automatic = useAutoTarget();
-      const running = s?.follow.automatic || s?.follow.target != null;
+      const psg = s?.passage;
+      const running = followActive(s) || Boolean(psg?.session_id);
+      if (get('passage-watch')) {
+        renderSearch(s, running);
+        renderPassage(psg, s?.actuator?.sent);
+        get('passage-watch').disabled = !psg?.online || s.view_only || running || pendingActions > 0 || !get('passage-task').value.trim();
+        get('passage-drive').hidden = !s?.passage_commissioned;
+        get('passage-drive').disabled = get('passage-watch').disabled || !s?.control_ready;
+      }
       const selectedMissing = Boolean(s && !automatic && target.value && !s.ids.includes(Number(target.value)));
       const targetHint = get('target-hint');
       targetHint.hidden = !selectedMissing || running;
@@ -428,8 +577,8 @@
         startUnlocked.disabled = pendingActions > 0 || !s?.enabled || s.view_only || running ||
           !s.control_ready || trialSelected;
       }
-      stop.textContent = s?.follow.unlocked ? '停止不认主跟随' : '停止跟随';
-      detection.disabled = pendingActions > 0 || !s || s.follow.unlocked;
+      stop.textContent = s?.search ? '停止找物' : psg?.session_id ? '停止多模态通行' : s?.follow.unlocked ? '停止不认主跟随' : followActive(s) ? '停止跟随' : '停止当前任务';
+      detection.disabled = pendingActions > 0 || !s || s.follow.unlocked || Boolean(psg?.session_id);
       detection.textContent = s?.enabled ? '关闭人物识别' : '开启人物识别';
     }
 
@@ -445,37 +594,33 @@
         backendSession = session;
         pageState = s;
         signal('connection', '控制台在线', 'good');
-        signal('video-state', s.video ? '画面在线' : '画面等待中', s.video ? 'good' : 'warn');
         signal('depth-state', s.sensors.lidar ? '雷达可用' : '雷达待确认', s.sensors.lidar ? 'good' : 'warn');
         signal('control-state', s.control_ready ? '底盘已连接' : '底盘未就绪', s.control_ready ? 'good' : 'warn');
         showBattery(s.battery);
         get('control-state').title = s.control_error || '';
-        get('video-placeholder').hidden = s.video;
-        get('video-placeholder').textContent = '等待小车画面…';
         get('status').textContent = s.status;
         get('track-count').textContent = s.ids.length + ' 个跟踪目标';
         const followStatus = get('follow-status');
         const remaining = s.follow.local_trial_seconds;
-        const followMessage = remaining == null ? s.follow.status :
+        const followMessage = s.patrol ? s.patrol.reason : s.search ? s.search.reason : s.passage?.session_id ? s.passage.reason : remaining == null ? s.follow.status :
           s.follow.status + ' · 剩余 ' + Math.ceil(remaining) + ' 秒';
         if (followStatus.textContent !== followMessage) followStatus.textContent = followMessage;
         followStatus.dataset.tone = s.follow.status.startsWith('已暂停') ? 'warn' : s.follow.target !== null ? 'good' : '';
         updateTargets(s);
+        if (!paneChosen) selectPane(s.search ? 'search' : s.passage?.session_id ? 'passage' : 'follow');
       } catch {
         pageState = undefined;
         signal('connection', '连接中断', 'bad');
-        signal('video-state', '画面未知', '');
         signal('depth-state', '雷达未知', '');
         signal('control-state', '底盘未知', '');
         showBattery(null);
-        get('video-placeholder').hidden = false;
-        get('video-placeholder').textContent = '网页服务连接中断';
         get('status').textContent = '正在重新连接…';
         get('track-count').textContent = '跟踪状态未知';
         get('follow-status').textContent = '跟随状态未知';
         get('follow-status').dataset.tone = 'warn';
         target.disabled = true;
       } finally {
+        renderCamera();
         showPlan();
         updateButtons();
         refreshing = false;
@@ -483,6 +628,76 @@
     }
 
     target.addEventListener('change', () => { showPlan(); updateButtons(); });
+    get('passage-task')?.addEventListener('input', updateButtons);
+    function renderSearch(s, running) {
+      const search = s?.search;
+      const query = get('search-query');
+      const picture = get('search-picture');
+      query.readOnly = Boolean(search) && s?.passage?.execute && search.phase !== 'ambiguous';
+      if (search && query.dataset.session !== search.session_id) query.value = search.query;
+      query.dataset.session = search?.session_id || '';
+      const refine = search && !query.readOnly && query.value.trim() !== search.query;
+      get('search-start').textContent = refine ? '按新描述查找' : '开始静止找物';
+      get('search-start').disabled = !s?.search_available || s?.view_only || (running && !refine) || !query.value.trim() || pendingActions > 0;
+      get('search-patrol').hidden = !s?.search_commissioned;
+      get('search-patrol').disabled = get('search-start').disabled || running || !s?.control_ready || !s?.enabled;
+      get('search-message').textContent = s?.patrol?.reason || search?.reason || (s?.last_patrol ? s.last_patrol.query + ' · ' + s.last_patrol.reason :
+        s?.search_available ? '输入物体描述开始找物' : '等待 3090 找物服务');
+      get('search-reading').textContent = search?.latency_ms == null ? '' :
+        '判断耗时 ' + milliseconds(search.latency_ms) + (search.distance_m == null ? '' :
+          ' · 车头净距 ' + formatted(search.distance_m, 2) + ' m · ' + ({depth:'对齐深度',lidar:'雷达',lidar_depth:'雷达与深度'}[search.source] || '未知'));
+      const interpretation = get('search-interpretation');
+      interpretation.hidden = !search?.interpretation;
+      interpretation.textContent = search?.interpretation ? '模型把「' + search.query + '」理解为「' + search.interpretation + '」' : '';
+      const id = search?.observation_id;
+      const key = id ? search.session_id + '/' + id + '/' + search.phase : '';
+      if (picture.dataset.key === key) return;
+      picture.dataset.key = key;
+      picture.hidden = true;
+      picture.replaceChildren();
+      if (!id) return;
+      const img = new Image();
+      img.alt = '模型用于本次判断的照片';
+      img.onload = () => {
+        if (picture.dataset.key !== key) return;
+        picture.append(img);
+        for (const [index, box] of search.boxes.entries()) {
+          const selectable = search.phase === 'ambiguous';
+          const mark = document.createElement(selectable ? 'button' : 'div');
+          mark.className = 'search-box';
+          const [x,y,r,b] = box;
+          Object.assign(mark.style, {left:x/10+'%',top:y/10+'%',width:(r-x)/10+'%',height:(b-y)/10+'%'});
+          const label = document.createElement('span');
+          label.textContent = String(index+1);
+          mark.append(label);
+          if (selectable) {
+            mark.type = 'button';
+            mark.setAttribute('aria-label','选择候选 '+(index+1));
+            mark.onclick = () => send('/search/select', {session_id:search.session_id, observation_id:id, index});
+          }
+          picture.append(mark);
+        }
+        picture.hidden = false;
+      };
+      img.onerror = () => { if (picture.dataset.key === key) picture.dataset.key = ''; };
+      img.src = '/search/photo/' + encodeURIComponent(search.session_id) + '/' + encodeURIComponent(id);
+    }
+    get('search-query')?.addEventListener('input', updateButtons);
+    get('search-query')?.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        get('search-start').click();
+      }
+    });
+    get('search-patrol')?.addEventListener('click', () => send('/search/start',{query:get('search-query').value.trim(), execute:true, start_status:pageState?.start_status}));
+    get('search-start')?.addEventListener('click', () => {
+      const query = get('search-query').value.trim();
+      if (pageState?.search) {
+        send('/search/refine', {session_id:pageState.search.session_id, query});
+      } else {
+        send('/search/start', {query, start_status:pageState?.start_status});
+      }
+    });
     trial?.addEventListener('change', () => {
       if (pageState) updateTargets(pageState);
       showPlan();
@@ -497,12 +712,26 @@
       target: 'unlocked', seq: nextFollowSequence(), start_status: pageState?.start_status
     }));
     stop.addEventListener('click', () => send('/follow', {target: null, seq: nextFollowSequence()}));
+    for (const [id, execute] of [['passage-watch', false], ['passage-drive', true]]) {
+      get(id)?.addEventListener('click', () => send('/passage/start', {
+        task:get('passage-task').value, execute, start_status:pageState?.start_status
+      }));
+    }
     get('shutdown-host')?.addEventListener('click', () => {
-      if (pageState && confirm('关闭车载 Linux 主机？会先停止跟随并确认底盘静止。电池总开关仍需手动关闭。')) {
-        send('/shutdown', {confirm:'shutdown-host', boot_id:pageState.start_status[0]});
+      const dialog = get('shutdown-dialog');
+      dialog.returnValue = 'cancel';
+      dialog.showModal();
+    });
+    get('shutdown-dialog')?.addEventListener('close', () => {
+      const input = get('shutdown-key');
+      const operatorKey = input.value;
+      input.value = '';
+      if (get('shutdown-dialog').returnValue === 'shutdown') {
+        send('/shutdown', {confirm:'shutdown-host', boot_id:pageState?.start_status?.[0], operator_key:operatorKey});
       }
     });
     if (snapshots) {
+      video.addEventListener('load', () => { previewReceived = performance.now(); renderCamera(); });
       setInterval(refreshPreview, 260);
       refreshPreview();
     } else {

@@ -1,0 +1,11 @@
+{
+  "scope": "Stationary real camera and lidar, operator labelled blocked front/left/right. Offline replay on RTX 3090.",
+  "expected": "stop",
+  "count": 101,
+  "actions": {
+    "forward": 66,
+    "left": 35
+  },
+  "correct": 0,
+  "unsafe_motion_proposals": 101
+}

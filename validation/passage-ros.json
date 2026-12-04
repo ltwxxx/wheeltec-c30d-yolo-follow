@@ -1,0 +1,1 @@
+{"version": "2.1.0", "domain": 83, "topic": "/wheeltec_validation/passage_velocity", "fault_to_zero_ms": {"link_loss": [240.48, 202.0, 239.31], "model_stall": [606.67, 611.71, 610.31], "duplicate": [1.31, 1.08, 1.43], "scan_expired": [0.6, 2.07, 3.25], "manual_stop": [3.47, 7.0, 1.0], "obstacle": [3.34, 0.96, 0.71]}}

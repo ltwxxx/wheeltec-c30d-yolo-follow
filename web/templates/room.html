@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>房间地图 · WHEELTEC</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f3ee;color:#172724;font:15px/1.55 Inter,"Microsoft YaHei",sans-serif}header{background:#192525;color:white;padding:14px max(18px,5vw)}header a{color:#c7f16f}main{max-width:900px;margin:20px auto;padding:0 16px}section{background:white;padding:18px;border:1px solid #d5dcd3;border-radius:12px}h1{font-size:27px}button,select{cursor:pointer;font:inherit;background:white;border:1px solid #aabcaf;color:inherit;border-radius:7px;padding:7px 12px}button:focus-visible,select:focus-visible{outline:3px solid #16846a}button:disabled{opacity:.55}.row{display:flex;flex-wrap:wrap;gap:8px;margin-block:10px}canvas{display:block;background:#eee;width:100%;height:auto;image-rendering:pixelated;touch-action:manipulation}#message{min-height:1.6em;color:#27523c}.primary{background:#c7f16f}
+</style></head><body><header><a href="/">返回小车控制台</a></header><main><h1>房间地图</h1><section>
+<div class="row"><button id="mapping">开始建图</button><button id="refresh">读取当前地图</button><button id="localize">载入已存地图</button><button id="idle">退出地图服务</button></div>
+<p id="help">首次建图后，在图中依次点选房间边界，至少三个顶点。可添加多个禁入区。</p>
+<canvas id="map" width="500" height="240" aria-label="房间栅格地图"></canvas>
+<div class="row"><select id="layer" aria-label="编辑范围"><option value="room">房间边界</option></select><button id="add">添加禁入区</button><button id="undo">撤销顶点</button><button id="save" class="primary">保存并定位</button><button id="initial">设置车头位姿</button></div>
+<p id="message" role="status"></p></section></main>
+<script>
+const by=id=>document.getElementById(id), canvas=by('map'), ctx=canvas.getContext('2d');
+let map=null, image=null, room=[], forbidden=[], startPoints=[], setPose=false, busy=false, coverage=null;
+const message=t=>by('message').textContent=t;
+async function api(path,data){
+  const opts=data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)};
+  const r=await fetch('/room/'+path,{...opts,cache:'no-store',signal:AbortSignal.timeout(18000)});
+  const value=await r.json();if(!r.ok)throw new Error(value.error||'地图服务未就绪');return value;
+}
+function active(){return by('layer').value==='room'?room:forbidden[Number(by('layer').value)];}
+function draw(){
+  if(!image)return;
+  canvas.width=image.width;canvas.height=image.height;ctx.drawImage(image,0,0);
+  function polygon(points,color){if(!points.length)return;ctx.beginPath();points.forEach(([u,v],i)=>ctx[i?'lineTo':'moveTo'](u*canvas.width,v*canvas.height));ctx.closePath();ctx.strokeStyle=color;ctx.lineWidth=1;ctx.stroke();}
+  polygon(room,'#16846a');for(const p of forbidden)polygon(p,'#cd483b');polygon(startPoints,'#2671ad');
+  if(coverage)for(const [name,color] of [['seen','#268557'],['unreachable','#c74235']]){
+    ctx.fillStyle=color;for(const [x,y] of coverage[name]||[])ctx.fillRect(x-1,canvas.height-y-1,3,3);
+  }
+}
+async function refresh(){
+ const next=await api('map'), img=new Image();img.src='data:image/png;base64,'+next.image;await img.decode();
+ if(map?.revision!==next.revision){room=[];forbidden=[];startPoints=[];by('layer').options.length=1;}
+ map=next;image=img;draw();
+ message(next.mode==='mapping'?'正在建图。地图扩展后，请重新读取再圈定边界。':'已载入房间，黑色区域禁止通行。');
+}
+function action(id,fn){by(id).onclick=async()=>{if(busy)return;busy=true;try{await fn();}catch(e){message(e.message);}finally{busy=false;}};}
+action('refresh',refresh);
+action('idle',async()=>{await api('idle',{});map=image=null;canvas.width=500;message('地图服务已待机');});
+action('mapping',async()=>{await api('mapping',{});map=image=null;canvas.width=500;message('建图已开始。请在现场协助采集房间，再读取地图。');});
+action('localize',async()=>{await api('localize',{});message('定位服务正在启动。读取地图后设置车头位姿。');});
+action('add',()=>{if(map?.mode!=='mapping')throw Error('请先读取建图预览');forbidden.push([]);by('layer').add(new Option('禁入区 '+forbidden.length,forbidden.length-1));by('layer').value=String(forbidden.length-1);});
+action('undo',()=>{(setPose?startPoints:active()).pop();draw();});
+action('save',async()=>{if(!map||map.mode!=='mapping')throw Error('请先读取建图预览');await api('save',{revision:map.revision,room,forbidden});message('房间已保存。等定位启动后读取地图，设置起点和朝向。');});
+action('initial',()=>{if(map?.mode!=='localize')throw Error('请先载入并读取地图');startPoints=[];setPose=true;message('先点小车位置，再点车头朝向的一个位置。');});
+canvas.onclick=async e=>{
+ if(!map||busy)return;
+ const rect=canvas.getBoundingClientRect(),p=[(e.clientX-rect.left)/rect.width,(e.clientY-rect.top)/rect.height];
+ if(!setPose){if(map.mode==='mapping'){active().push(p);draw();}return;}
+ startPoints.push(p);draw();if(startPoints.length!==2)return;
+ const [a,b]=startPoints;setPose=false;
+ const dx=(b[0]-a[0])*map.width,dy=(a[1]-b[1])*map.height;
+ if(Math.hypot(dx,dy)<2){message('两个点过近，请重新设置位姿');return;}
+ try{await api('initial',{pose:[map.origin[0]+a[0]*map.width*map.resolution,map.origin[1]+(1-a[1])*map.height*map.resolution,Math.atan2(dy,dx)]});message('位姿已提交，等待 AMCL 定位。');}catch(e){message(e.message);}
+};
+async function readCoverage(){try{const r=await fetch('/status',{cache:'no-store'}),s=await r.json();coverage=(s.patrol||s.last_patrol)?.coverage;draw();}catch{}}
+refresh().catch(()=>message('等待建图或载入已存房间'));setInterval(readCoverage,2000);
+</script></body></html>

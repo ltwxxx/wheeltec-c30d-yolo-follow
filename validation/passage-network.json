@@ -1,0 +1,16 @@
+{
+  "mode": "network",
+  "attempts": 1200,
+  "slots": 1200,
+  "duration_s": 599.51,
+  "unique_frames": 1199,
+  "fresh_pairs": 1198,
+  "errors": {
+    "TimeoutError": 1
+  },
+  "fetch_p95_ms": 61.27,
+  "conservative_image_age_p95_ms": 133.48,
+  "measured_on": "2026-12-02 21:29:51 +0800",
+  "sampled_min_detector_fps": 12.54,
+  "max_reported_control_p95_ms": 222.9
+}

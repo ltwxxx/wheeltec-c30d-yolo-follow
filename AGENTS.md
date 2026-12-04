@@ -33,6 +33,12 @@ Pytest discovers tests under `tests/`; CI runs them on Linux and Windows with Py
 
 Recent human commits use short imperative summaries such as `Add ...`, `Document ...`, and `Organize ...`; keep automated checkpoints clearly prefixed. Pull requests should describe the trigger and changed behavior, list automated and hardware validation, and call out configuration, model, resource-path, ROS bridge, deployment, and rollback impacts. For UI changes, include a screenshot or a clear reproduction path.
 
+## Git 提交与推送约定
+
+每次完成本项目的代码、配置或文档改动，按 [CONTRIBUTING.md](CONTRIBUTING.md) 完成验证，然后主动提交本次任务的改动并推送到当前分支的上游，无需再次询问。新分支尚无上游时，推送到 `origin` 的同名分支并设置上游。
+
+推送后核对远端分支的提交号，并在回复中给出提交链接。若用户在某次任务中明确要求暂缓提交或推送，以该次要求为准。
+
 ## Configuration & Release Notes
 
 When changing resources, model metadata, or deployment files, check the release mapping, ROS bridge copy lists, checksums, and extracted-runtime tests together. Preserve safety checks and the manual stop path in both follow modes.

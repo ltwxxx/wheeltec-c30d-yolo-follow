@@ -52,14 +52,14 @@ def actuator(monkeypatch):
 def test_watchdog_zero_within_350ms_and_stop_publishes_synchronously(actuator):
     bridge, clock = actuator
     bridge.arm()
-    bridge.accept({'active': True, 'forward_mps': .25, 'turn_rad_s': .2})
+    bridge.accept({'active': True, 'plan_at': clock[0], 'arm_id': bridge.arm_id, 'forward_mps': .25, 'turn_rad_s': .2})
     bridge.tick()
-    assert bridge.publisher.messages[-1] == (.25, .2)
+    assert bridge.publisher.messages[-1] == (.07, .2)
     clock[0] = 10.301
     bridge.tick()
     assert bridge.publisher.messages[-1] == (0., 0.)
     assert not bridge.active
-    bridge.accept({'active': True, 'forward_mps': .1, 'turn_rad_s': .1})
+    bridge.accept({'active': True, 'plan_at': clock[0], 'arm_id': bridge.arm_id, 'forward_mps': .1, 'turn_rad_s': .1})
     bridge.stop()
     assert bridge.publisher.messages[-1] == (0., 0.)
     bridge.tick()
@@ -68,16 +68,18 @@ def test_watchdog_zero_within_350ms_and_stop_publishes_synchronously(actuator):
 
 def test_voltage_latch_stops_rotation_as_well_as_translation(actuator):
     bridge, clock = actuator
-    bridge.accept({'active': True, 'forward_mps': .1, 'turn_rad_s': .2})
-    for i in range(50):
+    bridge.arm()
+    bridge.accept({'active': True, 'plan_at': clock[0], 'arm_id': bridge.arm_id, 'forward_mps': .1, 'turn_rad_s': .2})
+    for i in range(1, 51):
         clock[0] = 10. + i*.1
+        bridge.odometry = (clock[0], 0., 0.)
         bridge.on_battery_voltage(types.SimpleNamespace(data=10.3))
         if not bridge.battery.latched:
-            bridge.accept({'active': True, 'forward_mps': .1, 'turn_rad_s': .2})
+            bridge.accept({'active': True, 'plan_at': clock[0], 'arm_id': bridge.arm_id, 'forward_mps': .1, 'turn_rad_s': .2})
         bridge.tick()
     assert bridge.battery.latched
     with pytest.raises(RuntimeError):
-        bridge.accept({'active': True, 'forward_mps': 0., 'turn_rad_s': .2})
+        bridge.accept({'active': True, 'plan_at': clock[0], 'arm_id': bridge.arm_id, 'forward_mps': 0., 'turn_rad_s': .2})
     bridge.tick()
     assert bridge.publisher.messages[-1] == (0., 0.)
 
@@ -88,7 +90,7 @@ def test_stale_battery_or_odometry_cannot_report_ready_or_allow_motion(actuator)
     clock[0] = 16.
     assert not bridge.health()['ok']
     with pytest.raises(RuntimeError):
-        bridge.accept({'active': True, 'forward_mps': .1, 'turn_rad_s': 0.})
+        bridge.accept({'active': True, 'plan_at': clock[0], 'arm_id': bridge.arm_id, 'forward_mps': .1, 'turn_rad_s': 0.})
 
 
 def test_arm_and_stop_accept_empty_http_bodies(actuator):
@@ -106,6 +108,7 @@ def test_arm_and_stop_accept_empty_http_bodies(actuator):
 
         def arm(self):
             self.calls.append('arm')
+            return 'arm-1'
 
         def stop(self):
             self.calls.append('stop')
@@ -123,7 +126,8 @@ def test_arm_and_stop_accept_empty_http_bodies(actuator):
                 f'http://127.0.0.1:{server.server_port}/{endpoint}', data=b'', method='POST')
             with urllib.request.urlopen(request, timeout=2) as response:
                 assert response.status == 200
-                assert json.load(response) == {'ok': True}
+                expected = {'ok': True, 'arm_id': 'arm-1'} if endpoint == 'arm' else {'ok': True}
+                assert json.load(response) == expected
         assert bridge.calls == ['arm', 'stop']
 
         connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=2)
@@ -131,7 +135,7 @@ def test_arm_and_stop_accept_empty_http_bodies(actuator):
             connection.request('POST', '/arm', body=b'{}', headers={'Content-Type': 'application/json'})
             response = connection.getresponse()
             assert response.status == 200
-            assert json.loads(response.read()) == {'ok': True}
+            assert json.loads(response.read()) == {'ok': True, 'arm_id': 'arm-1'}
             connection.request('GET', '/health')
             response = connection.getresponse()
             assert response.status == 503
@@ -152,3 +156,34 @@ def test_arm_and_stop_accept_empty_http_bodies(actuator):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_late_reordered_and_cancelled_commands_cannot_restart_motion(actuator):
+    bridge, clock = actuator
+    command = dict(active=True, forward_mps=.07, turn_rad_s=0., plan_at=10., arm_id=bridge.arm())
+    bridge.accept(command)
+    clock[0] += .1
+    bridge.accept(dict(active=False, plan_at=clock[0], arm_id=command['arm_id']))
+    with pytest.raises(RuntimeError):
+        bridge.accept(command)
+    clock[0] += .5
+    with pytest.raises(RuntimeError):
+        bridge.accept(dict(command, plan_at=10.2))
+    bridge.stop()
+    bridge.arm()
+    with pytest.raises(RuntimeError):
+        bridge.accept(dict(command, plan_at=clock[0]))
+    assert not bridge.active
+    assert bridge.sent['forward_mps'] == 0.
+
+
+def test_odometry_loss_stops_motion_even_with_fresh_battery(actuator):
+    bridge, clock = actuator
+    arm_id = bridge.arm()
+    bridge.odometry = (9.05, 0., 0.)
+    bridge.accept(dict(active=True, arm_id=arm_id, plan_at=10., forward_mps=.07, turn_rad_s=.1))
+    clock[0] = 10.10
+    bridge.tick()
+    assert not bridge.active and bridge.publisher.messages[-1] == (0., 0.)
+    with pytest.raises(RuntimeError, match="里程计"):
+        bridge.accept(dict(active=True, arm_id=arm_id, plan_at=10.10, forward_mps=.07, turn_rad_s=.1))

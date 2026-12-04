@@ -139,9 +139,9 @@ def test_visual_fallback_never_fast_or_close():
     assert planner.plan(person, sensors, 1., 1., 0., .25).forward_mps == 0
 
 
-def test_unlocked_cruise_reaches_requested_speed_only_in_unlocked_session():
+def test_unverified_braking_caps_all_follow_modes():
     settings = replace(CFG, braking_verified=False, unlocked_cruise_mps=.25)
-    for mode, expected in (("unlocked", .25), ("auto", .10), (1, .10)):
+    for mode, expected in (("unlocked", .07), ("auto", .07), (1, .07)):
         session = FollowSession(settings)
         session.start(mode, 1.)
         for now in np.arange(1., 2.5, .1):
@@ -150,7 +150,7 @@ def test_unlocked_cruise_reaches_requested_speed_only_in_unlocked_session():
 
 
 def test_unlocked_cruise_slows_for_clearance_turns_and_uncertain_range():
-    planner = FollowMotion(replace(CFG, braking_verified=False, unlocked_cruise_mps=.25))
+    planner = FollowMotion(replace(CFG, braking_verified=True, unlocked_cruise_mps=.25))
     obs, sensors = scene(1., distance=1.8, front=1.8)
     target = obs[1]
     planner.plan(target, sensors, 1., 1., 0., .25, unlocked=True)
@@ -292,7 +292,7 @@ def test_low_confidence_duplicate_torso_does_not_block_selected_person():
 
 
 @pytest.fixture
-def viewer(monkeypatch):
+def viewer(monkeypatch, tmp_path):
     monkeypatch.setenv('WHEELTEC_EDGE_MODEL', 'test-model')
     module = types.ModuleType('edge_detector')
     module.Detector = FakeDetector
@@ -300,8 +300,106 @@ def viewer(monkeypatch):
     sys.modules.pop('camera_viewer', None)
     import camera_viewer as viewer
     viewer.control_link.update(HEALTH)
-    viewer.actuator_request = lambda *args, **kwargs: {'ok': True}
+    now = viewer.time.monotonic()
+    viewer.control_link.update(health_at=now, bridge_time=now)
+    viewer.SHUTDOWN_KEY_FILE = tmp_path / 'shutdown.key'
+    viewer.SHUTDOWN_KEY_FILE.write_bytes(b'x'*48)
+    viewer.actuator_request = lambda *args, **kwargs: {'ok': True, 'arm_id': 'test-arm'}
     return viewer
+
+
+def test_http_search_owns_its_analysis_photo_and_rejects_late_results(viewer, tmp_path):
+    import base64
+    client = viewer.app.test_client()
+    key = 't'*48
+    worker = 'w'*32
+    viewer.GPU_KEY_FILE = tmp_path / 'gpu.key'
+    viewer.GPU_KEY_FILE.write_text(key)
+    auth = {'X-GPU-Key': key}
+    send = lambda path, payload: client.post(path, json=dict(payload, worker=worker), headers=auth)
+    send('/passage/heartbeat', {'supports_search':True})
+    mark = client.get('/status').json['start_status']
+    assert client.post('/search/start',json={'query':'纸箱','execute':True,'start_status':mark}).status_code==409
+    start = client.post('/search/start',json={'query':'纸箱','start_status':mark})
+    assert start.status_code==200
+    sid=start.json['session_id']
+    assert send('/passage/heartbeat', {'supports_search': True}).json['static_search'] is True
+    mark=client.get('/status').json['start_status']
+    assert client.post('/passage/start',json={'task':'走','execute':False,'start_status':mark}).status_code==409
+    viewer.passage.frame=dict(captured_at=viewer.time.monotonic(),scan_at=viewer.time.monotonic(),
+                              observation_id='original',jpeg=base64.b64encode(b'original jpeg').decode(),sectors={})
+    assert client.get('/passage/observation').json['kind']=='search'
+    viewer.passage.frame=dict(viewer.passage.frame,observation_id='later',jpeg='other')
+    data=dict(session_id=sid,observation_id='original',boxes=[[100,100,250,250],[500,200,680,500]],inference_ok=True)
+    assert send('/passage/matches',data).status_code==200
+    url='/search/photo/'+sid+'/original'
+    assert client.get(url).data==b'original jpeg'
+    assert client.get('/status').json['search']['phase']=='ambiguous'
+    assert send('/passage/decision',dict(data,action='forward',seq=1)).status_code==409
+    new=client.post('/search/refine',json={'session_id':sid,'query':'左侧纸箱'})
+    assert new.status_code==200 and new.json['session_id']!=sid
+    changed=client.post('/search/refine',json={'session_id':new.json['session_id'],'query':'帮我找黑色凳子'})
+    assert changed.status_code==200 and changed.json['phase']=='waiting'
+    assert client.post('/search/refine',json={'session_id':sid,'query':'旧请求'}).status_code==409
+    assert send('/passage/matches',data).status_code==409
+    assert client.get(url).status_code==404
+    assert client.post('/follow',json={'target':None}).status_code==200
+    assert client.get('/status').json['search'] is None
+
+
+def test_supervised_step_expires_and_rejects_model_decisions_and_replays(viewer, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(viewer.time, 'monotonic', lambda: now[0])
+    viewer.passage.beat('w'*32, now[0])
+    viewer.GPU_KEY_FILE = viewer.SHUTDOWN_KEY_FILE
+    viewer.state.update(enabled=True, inference_error=False)
+    viewer.observation_time = now[0]
+    sectors = {s: {'covered_bins': 18, 'clearance_m': .8} for s in ('front','left','right','rear')}
+    viewer.passage.frame = dict(captured_at=100., scan_at=100., sectors=sectors)
+    health = dict(HEALTH, ok=True, bridge_time=100., active=False,
+                  sent=dict(forward_mps=0.,turn_rad_s=0.),
+                  odometry=dict(age_s=.01,forward_mps=0.,turn_rad_s=0.,pose=[0.,0.,0.]))
+    viewer.control_link.update(health, health_at=100.)
+    viewer.actuator_request = lambda method, path, *a: health if path=='/health' else {'ok':True,'arm_id':'test'}
+    mark = [viewer.BOOT_MARKER,100.,viewer.start_generation]
+    with pytest.raises(ValueError):
+        viewer.supervised_brake_step(mark, .25)
+    sectors['front'].update(clearance_m=.10, trial_forward_travel_m=.8)
+    with pytest.raises(ValueError):
+        viewer.supervised_brake_step(mark)
+    sectors['front']['clearance_m'] = .18
+    sectors['left']['clearance_m'] = .11
+    assert viewer.supervised_brake_step(mark)['started']
+    client=viewer.app.test_client()
+    assert client.get('/passage/observation').status_code == 409
+    payload=dict(worker='w'*32,session_id=viewer.passage.id,action='left')
+    assert client.post('/passage/decision',json=payload,headers={'X-GPU-Key':'x'*48}).status_code == 409
+    viewer.plan_tick(100.02)
+    assert viewer.pending_command[-2:] == (.04,0.)
+    now[0]=100.90
+    viewer.observation_time=now[0]
+    viewer.passage.frame.update(captured_at=now[0],scan_at=now[0])
+    viewer.passage.heartbeat=now[0]
+    viewer.control_link['health_at']=now[0]
+    viewer.control_link['odometry']['forward_mps']=.03
+    viewer.plan_tick(now[0])
+    assert viewer.pending_command[-2:] == (.04,0.) and viewer.passage.until == pytest.approx(101.30)
+    now[0]=101.31
+    viewer.observation_time=now[0]
+    viewer.passage.frame.update(captured_at=now[0],scan_at=now[0])
+    viewer.passage.heartbeat=now[0]
+    viewer.plan_tick(now[0])
+    assert viewer.passage.id and viewer.pending_command[-2:] == (0.,0.)
+    for stamp in (101.5, 102.4):
+        now[0]=stamp
+        viewer.control_link.update(health_at=stamp, sent={'forward_mps':0,'turn_rad_s':0})
+        viewer.control_link['odometry'].update(forward_mps=0., at=stamp, pose=[.027,0,0])
+        viewer.passage.heartbeat=stamp
+        viewer.plan_tick(stamp)
+    assert viewer.passage.id is None and viewer.pending_command[-2:] == (0.,0.)
+    assert '2.7 厘米' in viewer.passage.reason
+    with pytest.raises(ValueError):
+        viewer.supervised_brake_step(mark)
 
 
 def test_status_read_only_start_idempotent_and_stop_cancels_old_requests(viewer):
@@ -333,9 +431,121 @@ def test_other_page_can_stop_and_origin_is_restricted(viewer):
     assert client.post('/follow', json={'target': None}, headers={'Origin': 'https://unrelated.example'}).status_code == 403
 
 
+def test_passage_api_interlocks_and_shared_stop(viewer, tmp_path):
+    client = viewer.app.test_client()
+    worker = 'a'*32
+    viewer.GPU_KEY_FILE = tmp_path/'gpu.key'
+    viewer.GPU_KEY_FILE.write_text('g'*48)
+    key = {'X-GPU-Key':'g'*48}
+    assert client.post('/passage/heartbeat', json={'worker':worker}).status_code == 403
+    assert client.post('/passage/heartbeat', json={'worker':worker}, headers=key).status_code == 200
+    payload = dict(task='通行', execute=True, start_status=client.get('/status').json['start_status'])
+    assert client.post('/passage/start', json=payload).status_code == 409
+    payload['execute'] = False
+    assert client.post('/passage/start', json=payload).status_code == 200
+    page = client.get('/status').json
+    assert client.post('/follow', json=dict(target='unlocked', seq=1, start_status=page['start_status']),
+                       headers={'X-Follow-Page':'b'*36}).status_code == 409
+    assert client.post('/follow', json=dict(target=None)).status_code == 200
+    assert not client.get('/status').json['passage']['session_id']
+    assert client.post('/passage/start', json=payload).status_code == 409
+
+
 def test_shutdown_requires_confirmation_and_does_not_run_on_invalid_request(viewer, monkeypatch):
     monkeypatch.setattr(viewer.subprocess, 'run', lambda *a, **kw: pytest.fail('must not shut down'))
     assert viewer.app.test_client().post('/shutdown', json={}).status_code == 400
+
+
+def test_status_is_read_only_and_shutdown_requires_independent_credential(viewer, monkeypatch):
+    client = viewer.app.test_client()
+    viewer.session.start('auto', viewer.time.monotonic())
+    monkeypatch.setattr(viewer, 'actuator_request', lambda *a: pytest.fail('unauthorized control'))
+    status = client.get('/status')
+    assert viewer.SHUTDOWN_KEY_FILE.read_bytes() not in status.data
+    request = {'confirm': 'shutdown-host', 'boot_id': status.json['start_status'][0]}
+    assert client.post('/shutdown', json=request).status_code == 403
+    assert client.post('/shutdown', json=dict(request, operator_key='wrong')).status_code == 403
+    viewer.SHUTDOWN_KEY_FILE.unlink()
+    assert client.post('/shutdown', json=request).status_code == 503
+    assert viewer.session.armed and not viewer.shutting_down
+
+
+def test_planner_progresses_during_blocked_io_and_coalesces_plans(viewer, monkeypatch):
+    import threading
+    entered, release = threading.Event(), threading.Event()
+    def slow_bridge(*args):
+        entered.set()
+        assert release.wait(2)
+        return {'ok': True}
+    monkeypatch.setattr(viewer, 'actuator_request', slow_bridge)
+    now = viewer.time.monotonic()
+    viewer.plan_tick(now)
+    sender = threading.Thread(target=viewer.send_latest_command)
+    sender.start()
+    try:
+        assert entered.wait(1)
+        viewer.plan_tick(now + .05)
+        viewer.plan_tick(now + .10)
+        assert viewer.pending_command[0] == now + .10
+        assert viewer.state['control_tick_at'] == now + .10
+    finally:
+        release.set()
+        sender.join(2)
+    assert not sender.is_alive()
+
+
+def test_cancelled_plan_is_discarded_at_dispatch(viewer, monkeypatch):
+    viewer.plan_tick(viewer.time.monotonic())
+    assert viewer.app.test_client().post('/follow', json={'target': None}).status_code == 200
+    monkeypatch.setattr(viewer, 'actuator_request', lambda *a: pytest.fail('dispatch after stop'))
+    viewer.send_latest_command()
+    assert viewer.pending_command is None
+
+
+def test_dispatch_uses_bridge_clock_and_zeroes_delayed_or_failed_plans(viewer, monkeypatch):
+    client = viewer.app.test_client()
+    clock = [100.]
+    monkeypatch.setattr(viewer.time, 'monotonic', lambda: clock[0])
+    viewer.control_link.update(health_at=clock[0], bridge_time=40.)
+    result = client.post('/follow', headers={'X-Follow-Page': 'a'*36}, json={
+        'target': 'unlocked', 'seq': 1, 'start_status': client.get('/status').json['start_status']})
+    assert result.status_code == 200
+    commands = []
+    monkeypatch.setattr(viewer, 'actuator_request', lambda method, path, data: commands.append(data))
+    for t in (100.05, 100.10, 100.15, 100.20):
+        clock[0] = viewer.observation_time = t
+        viewer.observations, viewer.observation_sensors = scene(t, distance=2.)
+        viewer.plan_tick(t)
+        viewer.send_latest_command()
+    assert commands[-1]['active'] and 0 < commands[-1]['forward_mps'] <= .07
+    assert commands[-1]['arm_id'] == 'test-arm' and commands[-1]['plan_at'] == pytest.approx(40.20)
+
+    viewer.plan_tick(clock[0])
+    clock[0] += .15
+    viewer.send_latest_command()
+    assert not commands[-1]['active']
+
+    def fail_update(*args, **kwargs):
+        raise RuntimeError('test planning failure')
+
+    monkeypatch.setattr(viewer.session, 'update', fail_update)
+    viewer.plan_tick(clock[0])
+    viewer.send_latest_command()
+    assert viewer.follow['state'] == 'fault_paused' and not commands[-1]['active']
+
+
+def test_one_odometry_sample_cannot_confirm_shutdown(viewer, monkeypatch):
+    now = [100.]
+    monkeypatch.setattr(viewer.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(viewer.time, 'sleep', lambda seconds: now.__setitem__(0, now[0]+seconds))
+    monkeypatch.setattr(viewer.subprocess, 'run', lambda *a, **kw: pytest.fail('must not shut down'))
+    def bridge(method, path, *args):
+        return dict(active=False, sent={'forward_mps': 0., 'turn_rad_s': 0.},
+                    odometry={'at': 100., 'age_s': now[0]-100., 'forward_mps': 0., 'turn_rad_s': 0.})
+    viewer.actuator_request = bridge
+    response = viewer.app.test_client().post('/shutdown', json={
+        'confirm': 'shutdown-host', 'boot_id': viewer.BOOT_MARKER, 'operator_key': 'x'*48})
+    assert response.status_code == 503 and not viewer.shutting_down
 
 
 def test_shutdown_only_after_continuously_stopped_odometry(viewer, monkeypatch):
@@ -346,8 +556,13 @@ def test_shutdown_only_after_continuously_stopped_odometry(viewer, monkeypatch):
     monkeypatch.setattr(viewer.subprocess, 'run', lambda argv, **kw: calls.append(argv))
     health = dict(active=False, sent={'forward_mps': 0., 'turn_rad_s': 0.},
                   odometry={'age_s': .01, 'forward_mps': 0., 'turn_rad_s': 0.})
-    viewer.actuator_request = lambda method, path, *args: health if path == '/health' else {'ok': True}
-    response = viewer.app.test_client().post('/shutdown', json={'confirm': 'shutdown-host', 'boot_id': viewer.START_SESSION})
+    def bridge(method, path, *args):
+        if path == '/health':
+            health['odometry']['at'] = now[0] - health['odometry']['age_s']
+            return health
+        return {'ok': True}
+    viewer.actuator_request = bridge
+    response = viewer.app.test_client().post('/shutdown', json={'confirm': 'shutdown-host', 'boot_id': viewer.BOOT_MARKER, 'operator_key': 'x'*48})
     assert response.status_code == 200 and now[0] >= 100.3
     assert calls == [['sudo', '-n', 'systemctl', 'poweroff']]
 
@@ -359,6 +574,11 @@ def test_shutdown_rejects_moving_or_stale_odometry(viewer, monkeypatch):
     monkeypatch.setattr(viewer.subprocess, 'run', lambda *a, **kw: pytest.fail('must not shut down'))
     health = dict(active=False, sent={'forward_mps': 0., 'turn_rad_s': 0.},
                   odometry={'age_s': 3., 'forward_mps': .1, 'turn_rad_s': 0.})
-    viewer.actuator_request = lambda method, path, *args: health if path == '/health' else {'ok': True}
-    response = viewer.app.test_client().post('/shutdown', json={'confirm': 'shutdown-host', 'boot_id': viewer.START_SESSION})
+    def bridge(method, path, *args):
+        if path == '/health':
+            health['odometry']['at'] = now[0] - health['odometry']['age_s']
+            return health
+        return {'ok': True}
+    viewer.actuator_request = bridge
+    response = viewer.app.test_client().post('/shutdown', json={'confirm': 'shutdown-host', 'boot_id': viewer.BOOT_MARKER, 'operator_key': 'x'*48})
     assert response.status_code == 503 and not viewer.shutting_down

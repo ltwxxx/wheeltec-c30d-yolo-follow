@@ -154,6 +154,18 @@ ros2 launch follow_sim mujoco_sil.launch.py person_x:=3.4 person_y:=1.4
 - `mj_ray` 只跳过车身，不跳过轮子；射线起点在车顶 `lidar` site，才不会被自己的车轮挡住。
 - 仍未验证：真车话题名与 TF 帧名、相机标定、底盘动力学与制动距离。MuJoCo SIL 只证明“控制逻辑与接口自洽”，不构成车辆安全验收。
 
+## 2026-12-04 合入主干 2.2.4
+
+`follow_bridges` 的执行器与传感器实现已合入主干 2.2.4 契约：执行器使用 `arm_id` 租约和单调 `plan_at`，要求里程计新鲜并上报位姿；传感器上报四向净距和直行短测的可前进距离；未完成制动标定时继续使用 `0.07 m/s` 前进上限。`src/follow_actuator.py`、`src/follow_sensors.py` 仍是兼容入口，车端部署和开机脚本会同时安装 `follow_bridges/` 包目录。
+
+本轮验证没有连接或部署真车：
+
+- 主机测试为 `113 passed, 2 skipped`，两项跳过仍因缺少可选 MuJoCo 依赖。
+- ROS 2 Humble 容器内 `follow_bridges`、`follow_bringup`、`follow_sim` 三包 `colcon build --symlink-install` 成功。
+- `ROS_DOMAIN_ID=42`、`ROS_LOCALHOST_ONLY=1` 的执行器 SIL 返回版本 `2.2.4`；`/arm` 发出租约，`0.07 m/s` 指令开始运动，停止刷新后以“指令看门狗超时”发布零速度。
+- `wheeltec-2.2.4.tar.gz` 构建成功，归档 SHA-256 为 `a721ca83d19928a5e1c3f3ab4f6488fb4211ac4c9b03aaddf469e1c524c02128`。
+- 该 SIL 只验证接口与控制逻辑自洽，不构成底盘动力学、制动距离或车辆安全认证。
+
 ## 2026-11-27 电池契约对齐
 
 参考 `follow_motion` 已改为订阅 `std_msgs/Float32` 的 `/PowerVoltage` 并读取 `msg.data`，同时复用 `follow_bridges.battery_state.BatteryState` 的中位数滤波与低压锁存逻辑。无电压或低压锁存时发布零速度；低压但未锁存时沿用 `0.10 m/s` fallback。锁存后不会自动恢复，正式 Action 阶段仍需显式 arm 或重启路径。

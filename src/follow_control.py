@@ -55,6 +55,9 @@ class Sensors:
     center_x: float
     gap_ms: float | None
     lidar: LidarFrame | None = None
+    sectors: dict | None = None
+    scan_at: float = 0.
+    jpeg: str | None = None
 
     @property
     def has_depth(self):
@@ -165,7 +168,10 @@ def fetch_frame(*, as_pil=False, after_stamp=None, allow_color_only=False):
     if (type(packet["fx"]) not in (int, float) or not math.isfinite(packet["fx"]) or packet["fx"] <= 0
             or type(packet["cx"]) not in (int, float) or not 0 < packet["cx"] < 1):
         raise ValueError("相机内参无效")
-    sensors = Sensors(depth, packet["fx"], packet["cx"], packet["gap_ms"], lidar)
+    scan_age = packet.get("scan_age")
+    scan_at = started - scan_age if isinstance(scan_age, (int, float)) and 0 <= scan_age < 1 else 0.
+    sensors = Sensors(depth, packet["fx"], packet["cx"], packet["gap_ms"], lidar,
+                      packet.get("sectors"), scan_at, packet["color"])
     return packet["stamp"], image, captured_at, sensors
 
 

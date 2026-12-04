@@ -1,0 +1,19 @@
+{
+  "model": "qwen3-vl:4b-instruct-q4_K_M",
+  "engine": "b12926-a14280f11",
+  "mode": "live_observe_only",
+  "count": 101,
+  "warm_samples": 100,
+  "errors": 0,
+  "actions": {
+    "stop": 101
+  },
+  "elapsed_s": 100.4,
+  "all_sampled_commands_zero": true,
+  "p95_ms": {
+    "fetch_ms": 44.8,
+    "infer_ms": 279.8,
+    "reply_ms": 59.1,
+    "total_ms": 915.4
+  }
+}
