@@ -1,0 +1,4 @@
+# Install the CUDA-enabled Torch and Torchvision builds for the training machine first.
+ultralytics==8.4.230
+aiohttp==3.14.5
+filelock>=3.12,<4

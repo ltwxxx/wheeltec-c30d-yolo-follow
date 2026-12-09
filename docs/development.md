@@ -25,6 +25,7 @@ python ops/build_release.py
 | `requirements/edge.txt` | ONNX 车端推理依赖 |
 | `requirements/desktop.txt` | 可选的 WSL / 桌面 PyTorch 后端 |
 | `requirements/export.txt` | 离线模型导出工具 |
+| `requirements/training.txt` | 离线 YOLO26n 纸团检测训练 |
 
 依赖范围用于开发环境安装，尚不是锁定全部传递依赖的环境快照。车端已验证的包版本见[实施记录](IMPLEMENTATION.md)。ROS 2 Humble、消息包和 TF 来自车端已有 ROS 镜像，不通过这些 requirements 安装；不要直接用开发依赖覆盖正在运行的车端系统环境。
 
@@ -36,6 +37,28 @@ python ops/build_release.py
 - 覆盖配置：设置 `WHEELTEC_FOLLOW_CONFIG` 为配置 JSON 的绝对路径，重启进程后生效。
 
 模型导出：在安装 `requirements/export.txt` 的独立环境中运行 `python ops/export_reid.py`。导出会写入 `models/`，更新后需核对元数据和许可证。
+
+## YOLO26n 纸团检测训练
+
+在独立环境中安装与 GPU 驱动匹配的 CUDA 版 PyTorch 和 Torchvision，再安装训练依赖。本次实验使用 Python 3.12、PyTorch 2.11.0 和 CUDA 12.8。
+
+```console
+python -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -r requirements/training.txt
+```
+
+将数据清单和初始权重保存在仓库外。从数据集页面下载 Ultralytics NDJSON，也可以使用同一数据集已解包的 YOLO `data.yaml`。NDJSON 输入会下载图像并生成 YOLO 目录，运行时需要能访问清单中的图像链接。
+
+- [Crumpled Paper Detection.v12i.yolo26 数据集](https://platform.ultralytics.com/rakibul-islam/datasets/crumpled-paper-detectionv12iyolo26)
+- [Ultralytics 官方 YOLO26n 初始权重](https://huggingface.co/Ultralytics/YOLO26/blob/main/yolo26n.pt)
+
+```console
+python ops/train_crumpled_paper.py /path/to/dataset.ndjson --weights /path/to/yolo26n.pt
+```
+
+脚本检查训练集、验证集和测试集分别有 10,999、1,235 和 1,231 张图，类别为五类且包含纸团。默认在第一个 CUDA 设备上训练，输入尺寸 640、批量大小 16、最多训练 100 轮，早停耐心值为 20 轮。训练结束后自动在测试集评估 `best.pt`。
+
+训练输出位于 `runs/yolo26n-crumpled-paper/`，测试输出位于 `runs/yolo26n-crumpled-paper-test/`。用 `--output-dir` 可以指定其他输出目录或为新实验选择独立目录。运行目录和数据清单应保留在本地。
 
 ## CI
 
