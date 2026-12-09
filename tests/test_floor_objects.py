@@ -44,3 +44,12 @@ def test_person_tracker_still_filters_nonperson_coco_classes():
     result = person.detect(Image.new('RGB', (320, 240)))
     assert len(result) == 1
     assert result[0]['confidence'] == pytest.approx(.7)
+
+
+def test_score_for_existing_paper_track_does_not_make_another_class_paper():
+    rows = np.array([[320, 320, 30, 30, 0, 0, .18, 0, 0],
+                     [260, 320, 30, 30, .88, 0, .45, 0, 0]], dtype=np.float32)
+    detector = detector_with_output(FloorObjectDetector, rows)
+    image = Image.new('RGB', (320, 240))
+    assert [b['confidence'] for b in detector.paper_candidates(image)] == pytest.approx([.18])
+    assert [b['label'] for b in detector.detect(image)] == ['Bottle']

@@ -103,6 +103,8 @@
     .primary { background: var(--lime); border-color: #b2da63; color: #19341b; }
     .primary:hover:enabled { background: #b9e967; }
     .secondary { color: var(--teal); border-color: #aac4b5; }
+    .camera-links { display: flex; flex-wrap: wrap; gap: 16px; margin: 0 0 12px; }
+    .camera-links a { color: var(--teal); font-size: 14px; font-weight: 650; text-underline-offset: 3px; }
     .detection { display: flex; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--line); margin-top: 14px; padding-top: 11px; font-size: 13px; }
     .detection button, .device-row button { min-height: 36px; font-size: 13px; padding: 5px 10px; }
     .notice { font-size: 13px; margin: 6px 0; color: var(--warn); overflow-wrap: anywhere; }
@@ -220,6 +222,7 @@
       <section class="card" id="object-detection" aria-labelledby="object-title">
         <header class="card-head"><h2 id="object-title">地面物品识别</h2><button type="button" class="secondary" id="object-detect">识别当前画面</button></header>
         <div class="control-body">
+          <nav class="camera-links" aria-label="相机视图"><a href="http://127.0.0.1:8770/" target="_blank" rel="noopener">打开纸团高速追踪 ↗</a><a href="/camera/color.mjpg" target="_blank" rel="noopener">查看原速相机 ↗</a></nav>
           <p class="timing" id="object-result" role="status">瓶子、糖果、纸、纸杯、鞋 · 车端 YOLO26n</p>
           <div class="search-picture" id="object-picture" hidden></div>
         </div>

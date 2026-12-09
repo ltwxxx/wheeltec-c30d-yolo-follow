@@ -3,6 +3,15 @@
   "classes": ["Bottle", "Candy", "Paper", "Paper_Cup", "Shoe"],
   "checkpoint_sha256": "ecdef58e24339e85385c76e10553d072ee41b08eb6d968909df285dc3d7163e0",
   "onnx_sha256": "9bf4bf3f3248ed920867d158b43d8ff830b555e2cd657b073e2e966914c3784e",
+  "gpu_tracking_export": {
+    "file": "paper-gpu-512x384.onnx",
+    "sha256": "1e8d5140b3f431a332111e10e783521a4399ea27e247b7e14373f1615a4bb305",
+    "dtype": "float32",
+    "opset": 17,
+    "input_shape": [1, 3, 384, 512],
+    "output_shape": [1, 9, 4032],
+    "end2end": false
+  },
   "training_ultralytics": "8.4.230",
   "export_ultralytics": "8.4.208",
   "checkpoint_validation": {

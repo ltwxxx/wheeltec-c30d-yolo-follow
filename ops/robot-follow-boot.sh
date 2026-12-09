@@ -48,7 +48,7 @@ while true; do
         /tmp/wheeltec-boot-camera.log /opt/ros/humble/bin/ros2 launch astra_camera astra.launch.xml \
         depth_registration:=true color_depth_synchronization:=true enable_d2c_viewer:=false \
         enable_point_cloud:=false enable_ir:=false \
-        color_width:=320 color_height:=240 depth_width:=320 depth_height:=240
+        color_width:=320 color_height:=240 color_fps:=60 depth_width:=320 depth_height:=240 depth_fps:=30
     start_missing '^python3 -u /tmp/follow_sensors.py$' \
         /tmp/wheeltec-boot-sensors.log python3 -u /tmp/follow_sensors.py
     start_missing '^python3 -u /tmp/follow_actuator.py$' \

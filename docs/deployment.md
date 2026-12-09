@@ -14,6 +14,14 @@
 
 连接脚本保留现有安装的主机、用户和路径设置，移到其他电脑前需要相应调整。密码和私钥不入库。
 
+## 电脑端纸团高速追踪
+
+车端 2.2.6 提供只读相机流。打开控制台「地面物品识别 → 打开纸团高速追踪」，也可以在这台电脑直接进入[纸团追踪页](http://127.0.0.1:8770/)。最后一个预览关闭或暂停后，电脑会在约两秒内释放视频订阅，再次打开会重新建立轨迹。
+
+在 `Ubuntu-F` 的项目根目录运行 `bash ops/install-paper-tracker.sh`，安装独立的 Python 环境和用户服务。需要 RTX 3090 或兼容的 NVIDIA GPU、CUDA 12 和 cuDNN 9 动态库。使用 Python 环境里的 NVIDIA 库时，首次安装可以设置 `WHEELTEC_CUDA_LIB_DIR=/实际路径/site-packages/nvidia`。重装会沿用已保存的库路径。`systemctl --user status wheeltec-paper-tracker` 可检查服务，`journalctl --user -u wheeltec-paper-tracker -n 30` 可查看 CUDA 或连接错误。
+
+电脑复用 8769 隧道的 `GET /camera/color.mjpg`，返回每个原生彩色帧的 `X-Sequence` 和 ROS `X-Stamp-Ns`。电脑端仅监听回环端口 8770，多个预览共享一次 GPU 推理。跟踪程序只订阅图像；底盘速度由现有车端控制器管理。
+
 ## 页面打不开
 
 依次检查电脑入口、隧道和车端服务：

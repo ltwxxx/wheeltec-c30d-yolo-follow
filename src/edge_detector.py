@@ -1,4 +1,4 @@
-"""CPU inference for the person tracker and the five-class object snapshot."""
+"""YOLO inference for person tracking, object snapshots and the GPU paper tracker."""
 import ast
 
 import numpy as np
@@ -7,17 +7,21 @@ from follow_settings import SETTINGS
 
 
 class _YoloDetector:
-    def __init__(self, model, threads):
+    def __init__(self, model, threads, providers=None):
         import onnxruntime as ort
 
         options = ort.SessionOptions()
         options.intra_op_num_threads = threads
         options.inter_op_num_threads = 1
         options.add_session_config_entry('session.intra_op.allow_spinning', '0')
-        self.session = ort.InferenceSession(str(model), sess_options=options, providers=['CPUExecutionProvider'])
+        self.session = ort.InferenceSession(str(model), sess_options=options,
+                                            providers=providers or ['CPUExecutionProvider'])
         info = self.session.get_inputs()[0]
         self.input = info.name
         self.height, self.width = info.shape[-2:]
+
+    def _predict(self, blob):
+        return self.session.run(None, {self.input: blob})[0]
 
     def _boxes(self, image, class_count, confidence, iou_threshold, only_class=None):
         scale = min(self.width / image.width, self.height / image.height)
@@ -26,7 +30,7 @@ class _YoloDetector:
         canvas = Image.new('RGB', (self.width, self.height), (114, 114, 114))
         canvas.paste(image.convert('RGB').resize(size, Image.Resampling.BILINEAR), (left, top))
         blob = np.ascontiguousarray(np.asarray(canvas, dtype=np.float32).transpose(2, 0, 1)[None] / 255.)
-        prediction = self.session.run(None, {self.input: blob})[0]
+        prediction = self._predict(blob)
         if prediction.ndim != 3 or prediction.shape[:2] != (1, 4 + class_count):
             raise ValueError(f'Expected [1, {4 + class_count}, anchors], got {prediction.shape}')
         output = prediction[0].T
@@ -69,8 +73,8 @@ class Detector(_YoloDetector):
 class FloorObjectDetector(_YoloDetector):
     names = ('Bottle', 'Candy', 'Paper', 'Paper_Cup', 'Shoe')
 
-    def __init__(self, model):
-        super().__init__(model, threads=1)
+    def __init__(self, model, providers=None):
+        super().__init__(model, threads=1, providers=providers)
         names = self.session.get_modelmeta().custom_metadata_map.get('names', '{}')
         if ast.literal_eval(names) != dict(enumerate(self.names)):
             raise ValueError('Object model class names do not match the deployment')
@@ -78,3 +82,7 @@ class FloorObjectDetector(_YoloDetector):
     def detect(self, image):
         return [dict(box, label=self.names[class_id]) for class_id, box in
                 self._boxes(image, len(self.names), confidence=.25, iou_threshold=.45)]
+
+    def paper_candidates(self, image):
+        return [box for _, box in self._boxes(image, len(self.names), confidence=.12, iou_threshold=.45,
+                                               only_class=self.names.index('Paper'))]

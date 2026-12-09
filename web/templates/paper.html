@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>纸团高速追踪 · WHEELTEC C30D</title>
+  <style>
+    :root { color-scheme: light; --ink:#1c3028; --muted:#54685f; --line:#cfdacf; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:#edf1eb; color:var(--ink); font:16px/1.55 "Segoe UI","Microsoft YaHei",sans-serif; }
+    main { width:min(100% - 32px, 900px); margin:28px auto; }
+    a { color:#226249; text-underline-offset:3px; }
+    header, .status { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:12px; }
+    h1 { font-size:clamp(25px,4vw,38px); letter-spacing:-.035em; margin:16px 0; }
+    button { color:var(--ink); background:white; border:1px solid #93aa9d; border-radius:7px; padding:8px 15px; font:inherit; cursor:pointer; }
+    figure { overflow:hidden; margin:0; background:white; border:1px solid var(--line); border-radius:12px; }
+    .screen { background:#192c27; display:grid; place-items:center; }
+    img { display:block; width:min(100%,640px); aspect-ratio:4/3; object-fit:contain; }
+    img[hidden] { visibility:hidden; display:block; }
+    .status { padding:12px 18px; }
+    #detail { font-size:14px; color:var(--muted); overflow-wrap:anywhere; }
+    dl { display:grid; grid-template-columns:repeat(4,1fr); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:10px; overflow:hidden; margin:14px 0; }
+    dl div { background:#f8faf7; padding:12px 16px; }
+    dt,.note { color:var(--muted); font-size:14px; }
+    dd { margin:2px 0 0; font-size:24px; font-weight:650; font-variant-numeric:tabular-nums; }
+    @media(max-width:540px) { dl { grid-template-columns:repeat(2,1fr); } main { margin-top:16px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="http://127.0.0.1:8769/">← 返回小车控制台</a>
+    <header><h1>纸团高速追踪</h1><button id="toggle" type="button">暂停预览</button></header>
+    <figure>
+      <div class="screen"><img id="video" src="/stream.mjpg" alt="车头视角，显示纸团检测框、编号和最近的运动轨迹"></div>
+      <figcaption class="status"><strong id="state" role="status">正在连接车头相机…</strong><span id="detail">YOLO26n · RTX 3090</span></figcaption>
+    </figure>
+    <dl>
+      <div><dt>相机 FPS</dt><dd id="camera">—</dd></div>
+      <div><dt>电脑接收 FPS</dt><dd id="received">—</dd></div>
+      <div><dt>纸团识别 FPS</dt><dd id="tracked">—</dd></div>
+      <div><dt>单帧识别耗时</dt><dd id="time">—</dd></div>
+    </dl>
+    <p class="note">绿框是 YOLO 识别到的纸团。车身静止时，橙框标出快速移动的浅色候选，黄线连接同一编号最近 0.45 秒的位置。</p>
+  </main>
+  <script>
+    const get = id => document.getElementById(id);
+    const video = get('video');
+    let paused = false;
+    let revision = 0;
+    let retry;
+    function clearMetrics() { for (const id of ['camera','received','tracked','time']) get(id).textContent = '—'; }
+    video.onerror = () => { clearTimeout(retry); if (!paused) retry = setTimeout(() => { video.src = '/stream.mjpg?t='+Date.now(); }, 900); };
+    get('toggle').onclick = () => {
+      paused = !paused; revision++;
+      clearTimeout(retry);
+      if (paused) video.removeAttribute('src'); else video.src = '/stream.mjpg?t='+Date.now();
+      video.hidden = paused; get('toggle').textContent = paused ? '继续预览' : '暂停预览';
+      get('state').textContent = paused ? '预览已暂停' : '正在连接车头相机…';
+      get('detail').textContent = ''; clearMetrics();
+    };
+    async function refresh() {
+      const current = revision;
+      try {
+        if (paused) return;
+        const response = await fetch('/status', {cache:'no-store',signal:AbortSignal.timeout(2000)});
+        if (!response.ok) throw new Error();
+        const s = await response.json();
+        if (revision !== current) return;
+        const labels = s.tracks.map(t => (t.source === 'motion' ? '运动候选 #' : '纸团 #')+t.id);
+        get('state').textContent = s.online ? (labels.join('、') || '画面中未识别到纸团') : '等待新画面';
+        get('detail').textContent = s.online ? '采样帧 #'+s.sequence+' · YOLO26n' : (s.error || '等待相机与电脑连接');
+        for (const [id,key] of [['camera','camera_fps'],['received','received_fps'],['tracked','tracked_fps']]) {
+          get(id).textContent = s[key] ? s[key].toFixed(1) : '—';
+        }
+        get('time').textContent = s.inference_ms == null ? '—' : s.inference_ms+' ms';
+      } catch {
+        if (revision === current) { get('state').textContent='追踪服务连接中断'; get('detail').textContent='正在重连'; clearMetrics(); }
+      } finally { setTimeout(refresh, 400); }
+    }
+    refresh();
+  </script>
+</body>
+</html>

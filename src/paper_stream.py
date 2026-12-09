@@ -1,0 +1,267 @@
+"""Local RTX paper tracker. The only vehicle operation is reading a color stream."""
+import argparse
+from collections import deque
+from dataclasses import dataclass
+from http.client import HTTPException
+import io
+import json
+import logging
+from pathlib import Path
+import threading
+import time
+from urllib.request import ProxyHandler, build_opener
+
+from flask import Flask, Response, render_template
+import numpy as np
+from PIL import Image, ImageDraw
+
+from edge_detector import FloorObjectDetector
+from paper_motion import PaperMotion
+from paper_tracking import PaperTracker
+from runtime_paths import TEMPLATES_DIR
+
+
+class CudaPaperDetector(FloorObjectDetector):
+    """One processing thread replays a fixed-size graph using persistent GPU buffers."""
+    def __init__(self, model):
+        import onnxruntime as ort
+
+        options = {'cudnn_conv_algo_search': 'HEURISTIC', 'use_tf32': '1', 'enable_cuda_graph': '1'}
+        super().__init__(model, providers=[('CUDAExecutionProvider', options), 'CPUExecutionProvider'])
+        if self.session.get_providers()[0] != 'CUDAExecutionProvider':
+            raise RuntimeError('需要 ONNX Runtime CUDA 和可用的 NVIDIA GPU')
+        output = self.session.get_outputs()[0]
+        self.input_buffer = ort.OrtValue.ortvalue_from_shape_and_type(
+            (1, 3, self.height, self.width), np.float32, 'cuda', 0)
+        self.output_buffer = ort.OrtValue.ortvalue_from_shape_and_type(output.shape, np.float32, 'cuda', 0)
+        self.binding = self.session.io_binding()
+        self.binding.bind_ortvalue_input(self.input, self.input_buffer)
+        self.binding.bind_ortvalue_output(output.name, self.output_buffer)
+
+    def _predict(self, blob):
+        self.input_buffer.update_inplace(blob)
+        self.session.run_with_iobinding(self.binding)
+        return self.binding.copy_outputs_to_cpu()[0]
+
+
+def read_camera_frame(stream):
+    if stream.readline(96).strip() != b'--color':
+        raise ValueError('相机视频流已中断')
+    headers = {}
+    for _ in range(12):
+        line = stream.readline(256)
+        if line == b'\r\n':
+            break
+        key, separator, value = line.partition(b':')
+        if not separator or not line.endswith(b'\r\n'):
+            raise ValueError('相机帧头无效')
+        headers[key.strip().lower()] = value.strip()
+    length = int(headers.get(b'content-length', b'0'))
+    sequence = int(headers.get(b'x-sequence', b'0'))
+    stamp = int(headers.get(b'x-stamp-ns', b'0'))
+    if not 0 < length <= 2_000_000 or sequence < 1 or stamp < 1:
+        raise ValueError('相机帧长度或采样编号无效')
+    payload = stream.read(length)
+    if len(payload) != length or stream.read(2) != b'\r\n':
+        raise ValueError('相机帧不完整')
+    return sequence, stamp, payload
+
+
+def jpeg(image):
+    buffer = io.BytesIO()
+    image.save(buffer, format='JPEG', quality=80)
+    return buffer.getvalue()
+
+
+def annotate(image, tracks):
+    draw = ImageDraw.Draw(image)
+    for track in tracks:
+        trail = [(round(x), round(y)) for _, x, y in track.points]
+        if len(trail) > 1:
+            draw.line(trail, fill='#fed25e', width=2)
+        left, top, right, bottom = map(round, track.box)
+        semantic = track.source == 'yolo'
+        label = f'#{track.identifier} {track.confidence:.0%}' if semantic else f'#{track.identifier} MOTION'
+        draw.rectangle((left, top, right, bottom), outline='#b6ff63' if semantic else '#ffb85c', width=2)
+        draw.text((left, max(0, top - 15)), label,
+                  fill='white', stroke_width=1, stroke_fill='black')
+    return jpeg(image)
+
+
+@dataclass(frozen=True)
+class Result:
+    sequence: int
+    stamp: int
+    received: float
+    jpeg: bytes
+    tracks: list
+
+
+def rate(samples, value=None):
+    if len(samples) < 2:
+        return 0.
+    elapsed = samples[-1][0] - samples[0][0]
+    count = len(samples) - 1 if value is None else samples[-1][value] - samples[0][value]
+    return round(count / elapsed, 1) if elapsed > 0 else 0.
+
+
+class Pipeline:
+    def __init__(self, detector, source):
+        self.detector = detector
+        self.source = source
+        self.opener = build_opener(ProxyHandler({}))
+        self.condition = threading.Condition()
+        self.lease = 0.
+        self.epoch = 0
+        self.frame = self.result = None
+        self.error = ''
+        self.arrivals = deque(maxlen=120)
+        self.outputs = deque(maxlen=70)
+        self.skipped = self.transport_skipped = 0
+        self.waiting_jpeg = jpeg(Image.new('RGB', (320, 240), '#192c27'))
+
+    def start(self):
+        for task in (self.receive, self.process):
+            threading.Thread(target=task, daemon=True, name=task.__name__).start()
+
+    def reset(self, error=''):
+        with self.condition:
+            self.epoch += 1
+            self.frame = self.result = None
+            self.error = error
+            self.arrivals.clear()
+            self.outputs.clear()
+            self.skipped = self.transport_skipped = 0
+            self.condition.notify_all()
+
+    def receive(self):
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda: self.lease > time.monotonic())
+            try:
+                with self.opener.open(self.source, timeout=2) as stream:
+                    if stream.headers.get_content_type() != 'multipart/x-mixed-replace':
+                        raise ValueError('相机响应格式无效')
+                    while True:
+                        seq, stamp, data = read_camera_frame(stream)
+                        now = time.monotonic()
+                        with self.condition:
+                            if now > self.lease:
+                                break
+                            if self.arrivals:
+                                _, last_seq, last_stamp = self.arrivals[-1]
+                                if seq < last_seq or stamp < last_stamp:
+                                    self.reset()
+                                elif seq == last_seq or stamp == last_stamp:
+                                    continue
+                                else:
+                                    self.transport_skipped += seq - last_seq - 1
+                            self.arrivals.append((now, seq, stamp))
+                            self.frame = (self.epoch, seq, stamp, now, data)
+                            self.condition.notify_all()
+            except (OSError, ValueError, HTTPException) as exc:
+                self.reset(str(exc))
+                time.sleep(.5)
+            else:
+                self.reset()
+
+    def process(self):
+        previous_epoch, previous_seq = -1, 0
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda: self.frame and self.frame[:2] != (previous_epoch, previous_seq))
+                epoch, seq, stamp, received, data = self.frame
+            if epoch != previous_epoch:
+                tracker = PaperTracker()
+                motion = PaperMotion()
+                previous_seq = seq - 1
+            skipped = seq - previous_seq - 1
+            previous_epoch, previous_seq = epoch, seq
+            try:
+                with Image.open(io.BytesIO(data)) as source:
+                    image = source.convert('RGB')
+                started = time.monotonic()
+                boxes = self.detector.paper_candidates(image)
+                inferred = time.monotonic()
+                sample_at = stamp * 1e-9
+                tracks = tracker.update(boxes, image.size, sample_at, motion.candidates(image, sample_at))
+                visible = [{'id': t.identifier, 'x': round(t.points[-1][1], 1), 'y': round(t.points[-1][2], 1),
+                            'source': t.source, 'confidence': round(t.confidence, 3) if t.confidence is not None else None}
+                           for t in tracks]
+                result = Result(seq, stamp, received, annotate(image, tracks), visible)
+            except Exception as exc:
+                logging.exception('纸团识别失败')
+                with self.condition:
+                    if epoch == self.epoch:
+                        self.result = None
+                        self.error = str(exc)
+                        self.condition.notify_all()
+                time.sleep(.25)
+                continue
+            now = time.monotonic()
+            with self.condition:
+                if epoch != self.epoch or now - received > .5:
+                    continue
+                self.skipped += skipped
+                self.outputs.append((now, (inferred - started) * 1000, (now - received) * 1000, stamp * 1e-9))
+                self.error = ''
+                self.result = result
+                self.condition.notify_all()
+
+    def status(self):
+        with self.condition:
+            now = time.monotonic()
+            result = self.result
+            online = bool(result and now - result.received < .5)
+            arrivals = list(self.arrivals) if self.arrivals and now - self.arrivals[-1][0] < .5 else []
+            samples = list(self.outputs) if online else []
+            source = [(stamp * 1e-9, seq) for _, seq, stamp in arrivals]
+            return dict(online=online, error=self.error, camera_fps=rate(source, 1),
+                        received_fps=rate(source), tracked_fps=rate([(s[3],) for s in samples]),
+                        inference_ms=round(samples[-1][1], 1) if samples else None,
+                        processing_ms=round(samples[-1][2], 1) if samples else None,
+                        sequence=result.sequence if online else None, tracks=result.tracks if online else [],
+                        source_to_result_skipped=self.skipped, transport_skipped=self.transport_skipped)
+
+    def stream(self):
+        previous = None
+        while True:
+            with self.condition:
+                self.lease = time.monotonic() + 2
+                self.condition.notify_all()
+                self.condition.wait_for(lambda: self.result is not previous, timeout=.4)
+                result = self.result
+                if result and time.monotonic() - result.received < .5:
+                    if result is previous:
+                        continue
+                    data, seq, stamp, tracks = result.jpeg, result.sequence, result.stamp, result.tracks
+                else:
+                    data, seq, stamp, tracks = self.waiting_jpeg, 0, 0, []
+                previous = result
+            header = (f'--paper\r\nContent-Type: image/jpeg\r\nContent-Length: {len(data)}\r\n'
+                      f'X-Sequence: {seq}\r\nX-Stamp-Ns: {stamp}\r\n'
+                      f'X-Paper-Tracks: {json.dumps(tracks, separators=(",", ":"))}\r\n\r\n')
+            yield header.encode('ascii') + data + b'\r\n'
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--source', default='http://127.0.0.1:8769/camera/color.mjpg')
+    parser.add_argument('--port', type=int, default=8770)
+    args = parser.parse_args()
+    detector = CudaPaperDetector(args.model)
+    detector.paper_candidates(Image.new('RGB', (320, 240)))
+    pipe = Pipeline(detector, args.source)
+    pipe.start()
+    app = Flask(__name__, template_folder=str(TEMPLATES_DIR))
+    app.add_url_rule('/', view_func=lambda: render_template('paper.html'), endpoint='page')
+    app.add_url_rule('/status', view_func=pipe.status)
+    app.add_url_rule('/stream.mjpg', view_func=lambda: Response(pipe.stream(),
+                     content_type='multipart/x-mixed-replace; boundary=paper',
+                     headers={'Cache-Control': 'no-store'}), endpoint='stream')
+    app.run(host='127.0.0.1', port=args.port, threaded=True, use_reloader=False)
+
+
+if __name__ == '__main__':
+    main()

@@ -977,6 +977,33 @@ def preview():
     return Response(frame, mimetype='image/jpeg') if frame is not None else ('', 503)
 
 
+@app.get('/camera/color.mjpg')
+def camera_color_stream():
+    if not EDGE_MODEL:
+        return {'error': '需要车端相机'}, 503
+    connection = HTTPConnection('127.0.0.1', 18767, timeout=2)
+    try:
+        connection.request('GET', '/color.mjpg')
+        upstream = connection.getresponse()
+        if upstream.status != 200:
+            raise OSError('相机未就绪')
+    except (OSError, HTTPException):
+        connection.close()
+        return {'error': '相机视频流不可用'}, 503
+
+    def chunks():
+        try:
+            while data := upstream.read1(65536):
+                yield data
+        except (OSError, HTTPException):
+            return
+        finally:
+            upstream.close()
+            connection.close()
+
+    return Response(chunks(), content_type='multipart/x-mixed-replace; boundary=color')
+
+
 @app.post('/objects/detect')
 def detect_floor_objects():
     """Read one original camera JPEG without occupying the motion control loop."""

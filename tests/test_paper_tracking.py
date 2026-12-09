@@ -1,0 +1,112 @@
+import io
+import time
+
+import pytest
+from PIL import Image, ImageDraw
+
+from paper_motion import PaperMotion
+from paper_stream import Pipeline, Result, read_camera_frame
+from paper_tracking import PaperTracker
+
+
+def box(x, y=60, score=.8):
+    return {'xyxy': [x-5, y-4, x+5, y+4], 'confidence': score}
+
+
+def test_fast_crossing_and_one_missing_frame_keep_paper_identity():
+    tracker = PaperTracker()
+    size = (320, 240)
+    assert tracker.update([box(20, score=.18)], size, 1) == []
+    target, = tracker.update([box(20)], size, 2)
+    tracker.update([box(38, score=.16)], size, 2.02)
+    assert tracker.update([], size, 2.04) == []
+    recovered, = tracker.update([box(74, score=.16)], size, 2.06)
+    assert recovered.identifier == target.identifier
+    assert [x for _, x, _ in recovered.points] == [20, 38, 74]
+    assert tracker.update([box(180, score=.16)], size, 2.3) == []
+
+
+def test_two_targets_cross_and_camera_restart_invalidates_old_tracks():
+    tracker = PaperTracker()
+    size = (320, 240)
+    first, second = tracker.update([box(30), box(100)], size, 3)
+    tracker.update([box(49), box(81)], size, 3.02)
+    tracker.update([box(63), box(68)], size, 3.04)
+    assert first.points[-1][1] == 68
+    assert second.points[-1][1] == 63
+    restarted, = tracker.update([box(68)], size, 1)
+    assert restarted.identifier > max(first.identifier, second.identifier)
+
+
+def part(seq=90, stamp=500, n=3, data=b'jpg'):
+    headers = (f'--color\r\nContent-Type: image/jpeg\r\nContent-Length: {n}\r\n'
+               f'X-Sequence: {seq}\r\nX-Stamp-Ns: {stamp}\r\n\r\n')
+    return headers.encode() + data + b'\r\n'
+
+
+def test_multipart_preserves_frame_identity_and_rejects_partial_or_oversize_parts():
+    stream = io.BytesIO(part() + part(91, 550, 2, b'ab'))
+    assert read_camera_frame(stream) == (90, 500, b'jpg')
+    assert read_camera_frame(stream) == (91, 550, b'ab')
+    for invalid in [part(n=10), part(n=3000000), part(stamp=0), part()[:-2]]:
+        with pytest.raises(ValueError):
+            read_camera_frame(io.BytesIO(invalid))
+
+
+def test_camera_loss_and_stale_result_clear_ui_and_do_not_reuse_trajectory():
+    pipe = Pipeline(None, 'http://127.0.0.1:8769/camera/color.mjpg')
+    now = time.monotonic()
+    pipe.result = Result(5, 123, now-.8, b'jpeg', [{'id': 1}])
+    assert not pipe.status()['online'] and not pipe.status()['tracks']
+    assert b'X-Sequence: 0\r\n' in next(pipe.stream())
+    pipe.frame = (0, 5, 123, now, b'pending')
+    pipe.reset('已断开')
+    assert pipe.epoch == 1 and pipe.result is None and pipe.frame is None
+    assert pipe.status()['error'] == '已断开'
+
+
+def test_observed_motion_keeps_one_id_until_yolo_recognizes_the_landed_ball():
+    motion = PaperMotion()
+    tracker = PaperTracker()
+    background = Image.new('RGB', (320, 240), '#28456b')
+    assert motion.candidates(background, 5) == []
+    airborne = []
+    for frame in range(1, 9):
+        image = background.copy()
+        x = 50 + frame * 5
+        y = 70 + frame
+        ImageDraw.Draw(image).ellipse((x - 7, y - 6, x + 7, y + 6), fill='white')
+        at = 5 + frame / 60
+        observed = tracker.update([], image.size, at, motion.candidates(image, at))
+        if observed:
+            track, = observed
+            assert track.source == 'motion' and track.confidence is None
+            airborne.append(track.identifier)
+    assert len(airborne) >= 5 and len(set(airborne)) == 1
+    confirmed, = tracker.update([box(x + 3, y + 1)], image.size, at + 1 / 60)
+    assert confirmed.identifier == airborne[0] and confirmed.source == 'yolo'
+    assert tracker.update([], image.size, at + 2 / 60) == []
+
+
+def test_static_objects_and_large_camera_changes_have_no_motion_candidates():
+    motion = PaperMotion()
+    first = Image.new('RGB', (320, 240), 'black')
+    second = Image.new('RGB', (320, 240), 'white')
+    assert motion.candidates(first, 1.) == []
+    assert motion.candidates(first, 1.02) == []
+    assert motion.candidates(second, 1.04) == []
+    assert motion.candidates(second, 1.06) == []
+
+
+def test_yolo_at_landing_prefers_flight_history_over_one_frame_reflection():
+    tracker = PaperTracker()
+    for frame, y in enumerate([40, 45, 51, 58]):
+        moving = [box(100, y)['xyxy']]
+        if frame == 3:
+            moving.append(box(101, 70)['xyxy'])
+        result = tracker.update([], (320, 240), 2 + frame / 60, moving)
+    flight, = result
+    weak, = tracker.update([box(100, 60, .18)], (320, 240), 2 + 4 / 60)
+    assert weak.identifier == flight.identifier and weak.source == 'motion'
+    confirmed, = tracker.update([box(100, 60, .71)], (320, 240), 2 + 5 / 60)
+    assert confirmed.identifier == flight.identifier and confirmed.source == 'yolo'

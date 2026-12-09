@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from .runtime_paths import config_path
 
-VERSION = "2.2.5"
+VERSION = "2.2.6"
 TRIAL_BODY_CLEARANCE_M = 0.10
 
 

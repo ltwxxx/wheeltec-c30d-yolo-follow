@@ -25,6 +25,8 @@ def test_checkout_resources_and_model_checksum():
     metadata = json.loads((floor_model / 'model.json').read_text())
     for file, key in [('best.pt', 'checkpoint_sha256'), ('best.onnx', 'onnx_sha256')]:
         assert hashlib.sha256((floor_model / file).read_bytes()).hexdigest() == metadata[key]
+    gpu = metadata['gpu_tracking_export']
+    assert hashlib.sha256((floor_model / gpu['file']).read_bytes()).hexdigest() == gpu['sha256']
 
 
 def test_release_checksums_and_standalone_runtime(tmp_path):
@@ -71,6 +73,8 @@ response = app.test_client().get('/')
 assert response.status_code == 200
 assert 'html' in response.get_data(as_text=True).lower()
 assert b'id="object-detect"' in response.data
+assert b'http://127.0.0.1:8770/' in response.data and b'/camera/color.mjpg' in response.data
+assert not (model / 'paper-gpu-512x384.onnx').exists()
 print('standalone runtime resources loaded')
 '''
     env = dict(os.environ)
