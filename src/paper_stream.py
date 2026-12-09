@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw
 
 from edge_detector import FloorObjectDetector
 from paper_motion import PaperMotion
-from paper_tracking import PaperTracker
+from paper_tracking import PaperSearch, PaperTracker
 from runtime_paths import TEMPLATES_DIR
 
 
@@ -82,7 +82,8 @@ def annotate(image, tracks):
         left, top, right, bottom = map(round, track.box)
         semantic = track.source == 'yolo'
         label = f'#{track.identifier} {track.confidence:.0%}' if semantic else f'#{track.identifier} MOTION'
-        draw.rectangle((left, top, right, bottom), outline='#b6ff63' if semantic else '#ffb85c', width=2)
+        draw.rectangle((left - 1, top - 1, right + 1, bottom + 1), outline='#18251d', width=5)
+        draw.rectangle((left, top, right, bottom), outline='#abff3b' if semantic else '#ffae40', width=3)
         draw.text((left, max(0, top - 15)), label,
                   fill='white', stroke_width=1, stroke_fill='black')
     return jpeg(image)
@@ -114,6 +115,7 @@ class Pipeline:
         self.lease = 0.
         self.epoch = 0
         self.frame = self.result = None
+        self.last_boxed = None
         self.error = ''
         self.arrivals = deque(maxlen=120)
         self.outputs = deque(maxlen=70)
@@ -127,7 +129,7 @@ class Pipeline:
     def reset(self, error=''):
         with self.condition:
             self.epoch += 1
-            self.frame = self.result = None
+            self.frame = self.result = self.last_boxed = None
             self.error = error
             self.arrivals.clear()
             self.outputs.clear()
@@ -174,6 +176,7 @@ class Pipeline:
             if epoch != previous_epoch:
                 tracker = PaperTracker()
                 motion = PaperMotion()
+                search = PaperSearch(self.detector)
                 previous_seq = seq - 1
             skipped = seq - previous_seq - 1
             previous_epoch, previous_seq = epoch, seq
@@ -181,9 +184,9 @@ class Pipeline:
                 with Image.open(io.BytesIO(data)) as source:
                     image = source.convert('RGB')
                 started = time.monotonic()
-                boxes = self.detector.paper_candidates(image)
-                inferred = time.monotonic()
                 sample_at = stamp * 1e-9
+                boxes = search.detect(image, sample_at)
+                inferred = time.monotonic()
                 tracks = tracker.update(boxes, image.size, sample_at, motion.candidates(image, sample_at))
                 visible = [{'id': t.identifier, 'x': round(t.points[-1][1], 1), 'y': round(t.points[-1][2], 1),
                             'source': t.source, 'confidence': round(t.confidence, 3) if t.confidence is not None else None}
@@ -206,13 +209,40 @@ class Pipeline:
                 self.outputs.append((now, (inferred - started) * 1000, (now - received) * 1000, stamp * 1e-9))
                 self.error = ''
                 self.result = result
+                if visible:
+                    self.last_boxed = result
                 self.condition.notify_all()
+
+    def snapshot(self):
+        with self.condition:
+            now = time.monotonic()
+            current = self.result
+            if not current or now - current.received >= .5:
+                return {'error': '等待相机恢复后再定格'}, 503
+            result = self.last_boxed
+            if result is None or now - result.received > 5:
+                result = current
+            return Response(result.jpeg, mimetype='image/jpeg', headers={
+                'Cache-Control': 'no-store', 'X-Sequence': str(result.sequence),
+                'X-Paper-Tracks': json.dumps(result.tracks, separators=(',', ':')),
+            })
+
+    def _preview(self, now):
+        current = self.result
+        if not current or now - current.received >= .5:
+            return None
+        boxed = self.last_boxed
+        if (not current.tracks and boxed and 0 <= current.stamp - boxed.stamp < 75_000_000
+                and now - boxed.received < .075):
+            # Hold the actual image and its own annotation across a brief dropout.
+            return boxed
+        return current
 
     def status(self):
         with self.condition:
             now = time.monotonic()
-            result = self.result
-            online = bool(result and now - result.received < .5)
+            result = self._preview(now)
+            online = result is not None
             arrivals = list(self.arrivals) if self.arrivals and now - self.arrivals[-1][0] < .5 else []
             samples = list(self.outputs) if online else []
             source = [(stamp * 1e-9, seq) for _, seq, stamp in arrivals]
@@ -225,19 +255,21 @@ class Pipeline:
 
     def stream(self):
         previous = None
+        displayed = None
         while True:
             with self.condition:
                 self.lease = time.monotonic() + 2
                 self.condition.notify_all()
                 self.condition.wait_for(lambda: self.result is not previous, timeout=.4)
-                result = self.result
-                if result and time.monotonic() - result.received < .5:
-                    if result is previous:
+                previous = self.result
+                result = self._preview(time.monotonic())
+                if result:
+                    if result is displayed:
                         continue
                     data, seq, stamp, tracks = result.jpeg, result.sequence, result.stamp, result.tracks
                 else:
                     data, seq, stamp, tracks = self.waiting_jpeg, 0, 0, []
-                previous = result
+                displayed = result
             header = (f'--paper\r\nContent-Type: image/jpeg\r\nContent-Length: {len(data)}\r\n'
                       f'X-Sequence: {seq}\r\nX-Stamp-Ns: {stamp}\r\n'
                       f'X-Paper-Tracks: {json.dumps(tracks, separators=(",", ":"))}\r\n\r\n')
@@ -257,6 +289,7 @@ def main():
     app = Flask(__name__, template_folder=str(TEMPLATES_DIR))
     app.add_url_rule('/', view_func=lambda: render_template('paper.html'), endpoint='page')
     app.add_url_rule('/status', view_func=pipe.status)
+    app.add_url_rule('/snapshot.jpg', view_func=pipe.snapshot)
     app.add_url_rule('/stream.mjpg', view_func=lambda: Response(pipe.stream(),
                      content_type='multipart/x-mixed-replace; boundary=paper',
                      headers={'Cache-Control': 'no-store'}), endpoint='stream')

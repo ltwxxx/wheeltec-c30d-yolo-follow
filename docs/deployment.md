@@ -16,11 +16,19 @@
 
 ## 电脑端纸团高速追踪
 
-车端 2.2.6 提供只读相机流。打开控制台「地面物品识别 → 打开纸团高速追踪」，也可以在这台电脑直接进入[纸团追踪页](http://127.0.0.1:8770/)。最后一个预览关闭或暂停后，电脑会在约两秒内释放视频订阅，再次打开会重新建立轨迹。
+车端 2.2.6 提供只读相机流。打开控制台「地面物品识别 → 打开纸团高速追踪」，也可以在这台电脑直接进入[纸团追踪页](http://127.0.0.1:8770/)。「定格看框」会在当前浏览器保留过去 5 秒内最近的带框图像；这段时间没有检测时显示当前帧。「继续直播」会在新画面就绪后切回。最后一个预览关闭或定格后，电脑会在约两秒内释放视频订阅。
 
 在 `Ubuntu-F` 的项目根目录运行 `bash ops/install-paper-tracker.sh`，安装独立的 Python 环境和用户服务。需要 RTX 3090 或兼容的 NVIDIA GPU、CUDA 12 和 cuDNN 9 动态库。使用 Python 环境里的 NVIDIA 库时，首次安装可以设置 `WHEELTEC_CUDA_LIB_DIR=/实际路径/site-packages/nvidia`。重装会沿用已保存的库路径。`systemctl --user status wheeltec-paper-tracker` 可检查服务，`journalctl --user -u wheeltec-paper-tracker -n 30` 可查看 CUDA 或连接错误。
 
 电脑复用 8769 隧道的 `GET /camera/color.mjpg`，返回每个原生彩色帧的 `X-Sequence` 和 ROS `X-Stamp-Ns`。电脑端仅监听回环端口 8770，多个预览共享一次 GPU 推理。跟踪程序只订阅图像；底盘速度由现有车端控制器管理。
+
+第二台电脑可以通过局域网和 3090 电脑已有的 SSH 服务观看。把下面的 `USER` 和 `GPU_PC_IP` 换成 3090 电脑的 Windows 登录名和局域网地址，在第二台电脑上执行并保持终端打开。
+
+```console
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8770:127.0.0.1:8770 USER@GPU_PC_IP
+```
+
+两台电脑各自在浏览器打开本机的 8770 页面。第二台电脑只需 SSH 客户端与浏览器，每台都可以独立定格。
 
 ## 页面打不开
 

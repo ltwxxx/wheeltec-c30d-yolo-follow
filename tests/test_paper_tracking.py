@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw
 
 from paper_motion import PaperMotion
 from paper_stream import Pipeline, Result, read_camera_frame
-from paper_tracking import PaperTracker
+from paper_tracking import PaperSearch, PaperTracker
 
 
 def box(x, y=60, score=.8):
@@ -110,3 +110,51 @@ def test_yolo_at_landing_prefers_flight_history_over_one_frame_reflection():
     assert weak.identifier == flight.identifier and weak.source == 'motion'
     confirmed, = tracker.update([box(100, 60, .71)], (320, 240), 2 + 5 / 60)
     assert confirmed.identifier == flight.identifier and confirmed.source == 'yolo'
+
+
+def test_zoom_recovers_small_objects_in_camera_coordinates_and_keeps_surveying():
+    class Detector:
+        def __init__(self):
+            self.calls = []
+
+        def paper_candidates(self, image):
+            self.calls.append(image.size)
+            if image.size == (160, 100):
+                return [{'xyxy': [51, 54, 106, 95], 'confidence': .68},
+                        {'xyxy': [0, 4, 5, 20], 'confidence': .75}]
+            return [{'xyxy': [132, 194, 185, 234], 'confidence': .17}]
+
+    detector = Detector()
+    search = PaperSearch(detector)
+    image = Image.new('RGB', (320, 240))
+    for stamp in (2., 2.02, 2.14):
+        detected, = search.detect(image, stamp)
+        assert detected == {'xyxy': [131, 194, 186, 235], 'confidence': .68}
+    assert detector.calls.count((320, 240)) == 2
+    assert detector.calls.count((160, 100)) == 3
+
+
+def test_snapshot_freezes_the_last_boxed_image_without_pausing_other_viewers():
+    pipe = Pipeline(None, '')
+    now = time.monotonic()
+    pipe.last_boxed = Result(42, 420_000_000, now-.2, b'boxed', [{'id': 1}])
+    pipe.result = Result(46, 620_000_000, now, b'live', [])
+    pipe.lease = now + 2
+    frozen = pipe.snapshot()
+    assert frozen.get_data() == b'boxed' and frozen.headers['X-Sequence'] == '42'
+    assert pipe.status()['sequence'] == 46 and pipe.lease == now + 2
+    pipe.last_boxed = Result(15, 150, now-6, b'old', [{'id': 2}])
+    assert pipe.snapshot().get_data() == b'live'
+    pipe.reset('断线')
+    assert pipe.last_boxed is None and pipe.snapshot()[1] == 503
+
+
+def test_preview_keeps_an_actual_boxed_frame_through_one_miss_and_expires_it():
+    pipe = Pipeline(None, '')
+    now = time.monotonic()
+    pipe.last_boxed = Result(12, 120_000_000, now-.02, b'old with box', [{'id': 4}])
+    pipe.result = Result(13, 140_000_000, now, b'new without box', [])
+    assert pipe.status()['sequence'] == 12
+    assert b'old with box' in next(pipe.stream())
+    pipe.result = Result(18, 210_000_000, now, b'new without box', [])
+    assert pipe.status()['sequence'] == 18 and pipe.status()['tracks'] == []

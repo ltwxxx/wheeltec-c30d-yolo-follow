@@ -4,6 +4,80 @@ from dataclasses import dataclass, field
 import math
 
 
+class PaperSearch:
+    """Check overlapping crops when the full frame misses small paper objects."""
+    def __init__(self, detector):
+        self.detector = detector
+        self.size = self.last_at = self.active = None
+        self.tiles = []
+        self.cursor = 0
+        self.next_crop = self.next_full = self.last_hit = 0.
+
+    def _reset(self, size):
+        width, height = size
+        w, h = max(1, width // 2), max(1, round(height * 5 / 12))
+        xs = [(width - w) // 2, 0, width - w]
+        ys = [height - h, (height - h) // 2, 0]
+        self.tiles = [(x, y, x + w, y + h) for y in ys for x in xs]
+        self.size, self.active, self.cursor = size, None, 0
+        self.next_crop = self.next_full = 0.
+
+    def _crop(self, image, tile):
+        left, top, right, bottom = tile
+        results = []
+        for box in self.detector.paper_candidates(image.crop(tile)):
+            x1, y1, x2, y2 = box['xyxy']
+            if ((left and x1 <= 1) or (top and y1 <= 1)
+                    or (right < image.width and x2 >= right - left - 1)
+                    or (bottom < image.height and y2 >= bottom - top - 1)):
+                continue
+            results.append(dict(box, xyxy=[x1 + left, y1 + top, x2 + left, y2 + top]))
+        return results
+
+    @staticmethod
+    def _merge(full, detail):
+        # The detector already applied NMS within each view.
+        full_count = len(full)
+        for box in detail:
+            x1, y1, x2, y2 = box['xyxy']
+            for index, other in enumerate(full[:full_count]):
+                a, b, c, d = other['xyxy']
+                overlap = max(0, min(x2, c) - max(x1, a)) * max(0, min(y2, d) - max(y1, b))
+                if overlap > .55 * min((x2 - x1) * (y2 - y1), (c - a) * (d - b)):
+                    if box['confidence'] > other['confidence']:
+                        full[index] = box
+                    break
+            else:
+                full.append(box)
+        return full
+
+    def detect(self, image, at):
+        if self.size != image.size or self.last_at is None or not 0 < at - self.last_at <= .5:
+            self._reset(image.size)
+        self.last_at = at
+        if self.active is not None:
+            detail = self._crop(image, self.active)
+            if detail:
+                self.last_hit = at
+            elif at - self.last_hit > .16:
+                self.active = None
+            if self.active is not None and at < self.next_full:
+                return detail
+            self.next_full = at + .12
+            return self._merge(self.detector.paper_candidates(image), detail)
+
+        full = self.detector.paper_candidates(image)
+        if any(box['confidence'] >= .25 for box in full) or at < self.next_crop:
+            return full
+        self.next_crop = at + .085
+        tile = self.tiles[self.cursor]
+        self.cursor = (self.cursor + 1) % len(self.tiles)
+        detail = self._crop(image, tile)
+        if any(box['confidence'] >= .25 for box in detail):
+            self.active, self.last_hit, self.next_full = tile, at, at + .12
+        return self._merge(full, detail)
+
+
 @dataclass
 class PaperTrack:
     identifier: int
