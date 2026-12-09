@@ -22,6 +22,7 @@ class Transform:
 
 class Node:
     def __init__(self, name):
+        self.subscriptions = {}
         self.parameters = {
             'color_image_topic': '/camera/color/image_raw',
             'depth_image_topic': '/camera/depth/image_raw',
@@ -36,8 +37,8 @@ class Node:
     def get_parameter(self, name):
         return types.SimpleNamespace(value=self.parameters[name])
 
-    def create_subscription(self, *args):
-        pass
+    def create_subscription(self, kind, topic, callback, qos):
+        self.subscriptions[topic] = qos
 
 
 @pytest.fixture
@@ -47,7 +48,8 @@ def sensors(monkeypatch):
     modules = {
         'rclpy': {},
         'rclpy.node': {'Node': Node},
-        'rclpy.qos': {'qos_profile_sensor_data': QoS()},
+        'rclpy.qos': {'qos_profile_sensor_data': QoS(), 'QoSProfile': types.SimpleNamespace,
+                      'DurabilityPolicy': types.SimpleNamespace(TRANSIENT_LOCAL='transient_local')},
         'rclpy.time': {'Time': object},
         'rclpy.signals': {'SignalHandlerOptions': object},
         'sensor_msgs': {},
@@ -83,6 +85,7 @@ def translation(value):
 
 def test_direct_inverse_and_chained_transforms(sensors):
     bridge = sensors.Sensors()
+    assert bridge.subscriptions['/tf_static'].durability == 'transient_local'
     bridge.on_transform(types.SimpleNamespace(transforms=[
         transform('odom', 'base_link', .1, .2)]))
     bridge.on_transform_static(types.SimpleNamespace(transforms=[

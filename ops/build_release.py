@@ -29,6 +29,7 @@ RELEASE_FILES.update({
 })
 for name in (
     'models/osnet_x0_25.onnx', 'models/osnet_x0_25.json', 'models/OSNET-LICENSE',
+    'models/yolo26n-crumpled-paper/best.onnx', 'models/yolo26n-crumpled-paper/model.json',
     'ops/deploy-on-robot.sh', 'ops/robot-follow-boot.sh', 'ops/boot_health.py',
     'ops/wheeltec-follow-edge.service', 'ops/record_validation.py', 'ops/run_brake_step.py',
 ):

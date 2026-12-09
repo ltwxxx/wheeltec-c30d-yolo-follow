@@ -7,6 +7,7 @@ venv/
 MUJOCO_LOG.TXT
 .DS_Store
 releases/
+output/field-evaluation/
 models/*_source.pth
 validation/*.jsonl
 .pytest_cache/

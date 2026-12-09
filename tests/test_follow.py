@@ -308,6 +308,28 @@ def viewer(monkeypatch, tmp_path):
     return viewer
 
 
+def test_object_snapshot_uses_same_frame_and_leaves_control_idle(viewer):
+    import base64
+    from io import BytesIO
+
+    output = BytesIO()
+    Image.new('RGB', (32, 24)).save(output, 'JPEG')
+    photo = base64.b64encode(output.getvalue()).decode()
+    viewer.floor_detector = types.SimpleNamespace(detect=lambda im: [
+        {'label': 'Paper', 'confidence': .8, 'xyxy': [2, 3, im.width, im.height]}])
+    client = viewer.app.test_client()
+    assert client.post('/objects/detect').status_code == 503
+    viewer.passage.frame = dict(captured_at=viewer.time.monotonic(), observation_id='42', jpeg=photo)
+    with viewer.floor_detector_lock:
+        assert client.post('/objects/detect').status_code == 429
+    data = client.post('/objects/detect').get_json()
+    assert (data['observation_id'], data['width'], data['height'], data['jpeg']) == ('42', 32, 24, photo)
+    assert data['detections'][0]['xyxy'] == [2, 3, 32, 24]
+    viewer.passage.frame['captured_at'] -= 5
+    assert client.post('/objects/detect').status_code == 503
+    assert viewer.passage.id is None and not viewer.session.armed and viewer.pending_command is None
+
+
 def test_http_search_owns_its_analysis_photo_and_rejects_late_results(viewer, tmp_path):
     import base64
     client = viewer.app.test_client()

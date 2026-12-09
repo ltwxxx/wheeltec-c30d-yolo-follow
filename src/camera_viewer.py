@@ -61,6 +61,8 @@ patrol = None
 completed_patrol = None
 gpu_supports_search = False
 latest_search_sensors = None
+floor_detector = None
+floor_detector_lock = threading.Lock()
 follow = session.data
 performance = deque(maxlen=600)
 control_performance = deque(maxlen=600)
@@ -973,6 +975,38 @@ def preview():
     with lock:
         frame = state['frame']
     return Response(frame, mimetype='image/jpeg') if frame is not None else ('', 503)
+
+
+@app.post('/objects/detect')
+def detect_floor_objects():
+    """Read one original camera JPEG without occupying the motion control loop."""
+    global floor_detector
+    if not EDGE_MODEL:
+        return {'error': '需要连接车端相机'}, 503
+    if not floor_detector_lock.acquire(blocking=False):
+        return {'error': '上一张画面正在识别'}, 429
+    try:
+        from PIL import Image
+
+        if floor_detector is None:
+            from edge_detector import FloorObjectDetector
+            floor_detector = FloorObjectDetector(RESOURCE_ROOT / 'models/yolo26n-crumpled-paper/best.onnx')
+        with lock:
+            frame = passage.frame
+            if not frame or time.monotonic() - frame['captured_at'] > FRAME_TIMEOUT or not frame.get('jpeg'):
+                return {'error': '正在等待新的相机画面'}, 503
+            jpeg, observation_id = frame['jpeg'], frame['observation_id']
+        with Image.open(BytesIO(base64.b64decode(jpeg))) as photo:
+            started = time.monotonic()
+            objects = floor_detector.detect(photo)
+            return jsonify(model='yolo26n-crumpled-paper', observation_id=observation_id, jpeg=jpeg,
+                           width=photo.width, height=photo.height, detections=objects,
+                           inference_ms=round((time.monotonic() - started) * 1000, 1))
+    except Exception:
+        app.logger.exception('Object snapshot inference failed')
+        return {'error': '物品识别失败，请检查车端模型与相机'}, 503
+    finally:
+        floor_detector_lock.release()
 
 
 if __name__ == '__main__':

@@ -15,7 +15,7 @@ cv2.setNumThreads(1)
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from tf2_msgs.msg import TFMessage
@@ -149,7 +149,8 @@ class Sensors(Node):
         self.navigation = None
         self.transforms = {}
         self.create_subscription(TFMessage, TRANSFORM_TOPIC, self.on_transform, 10)
-        self.create_subscription(TFMessage, "/tf_static", self.on_transform_static, 10)
+        static_qos = QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(TFMessage, "/tf_static", self.on_transform_static, static_qos)
         for kind, topic, callback in (
             (Image, self.get_parameter("color_image_topic").value, self.on_color),
             (Image, self.get_parameter("depth_image_topic").value, self.on_depth),

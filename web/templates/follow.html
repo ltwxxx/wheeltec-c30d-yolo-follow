@@ -89,6 +89,7 @@
     .search-picture img { display: block; width: 100%; height: auto; }
     .search-box { position: absolute; border: 2px solid #e1fe6c; background: transparent; color: white; min-height: 0; padding: 0; border-radius: 0; }
     .search-box span { position: absolute; left: 0; top: 0; background: #193c30; padding: 0 4px; }
+    #object-picture .search-box span { white-space: nowrap; font-size: 12px; }
     .mode-switch button { min-height: 36px; border: 1px solid transparent; background: transparent; color: var(--muted); }
     .mode-switch button[aria-pressed="true"] { color: var(--teal); background: white; border-color: #d1dbce; box-shadow: 0 1px 2px #192a1f11; }
     .field-label { display: block; margin-bottom: 5px; font-weight: 600; }
@@ -216,6 +217,13 @@
         </dl>
       </section>
       {% if edge %}
+      <section class="card" id="object-detection" aria-labelledby="object-title">
+        <header class="card-head"><h2 id="object-title">地面物品识别</h2><button type="button" class="secondary" id="object-detect">识别当前画面</button></header>
+        <div class="control-body">
+          <p class="timing" id="object-result" role="status">瓶子、糖果、纸、纸杯、鞋 · 车端 YOLO26n</p>
+          <div class="search-picture" id="object-picture" hidden></div>
+        </div>
+      </section>
       <section class="card radar" aria-labelledby="radar-title">
         <header class="card-head"><h2 id="radar-title">四向雷达净距</h2><span class="head-meta">单位 m · 车头朝上</span></header>
         <div class="radar-body">
@@ -342,6 +350,48 @@
     let paneChosen = false;
     let followSequence = 0;
     const nextFollowSequence = () => (followSequence = Math.max(Date.now(), followSequence + 1));
+
+    get('object-detect')?.addEventListener('click', async event => {
+      const button = event.currentTarget;
+      const message = get('object-result');
+      const picture = get('object-picture');
+      const names = {Bottle:'瓶子', Candy:'糖果', Paper:'纸', Paper_Cup:'纸杯', Shoe:'鞋'};
+      button.disabled = true;
+      picture.hidden = true;
+      picture.replaceChildren();
+      message.textContent = '正在识别当前画面…';
+      try {
+        const response = await fetch('/objects/detect', {method:'POST', signal:AbortSignal.timeout(15000)});
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || '车端物品识别暂不可用');
+        const photo = new Image();
+        photo.alt = '本次物品识别所用的车头照片';
+        photo.src = 'data:image/jpeg;base64,' + result.jpeg;
+        await photo.decode();
+        picture.append(photo);
+        const labels = [];
+        for (const item of result.detections) {
+          const [x1,y1,x2,y2] = item.xyxy;
+          const box = document.createElement('div');
+          box.className = 'search-box';
+          Object.assign(box.style, {
+            left: 100*x1/result.width+'%', top: 100*y1/result.height+'%',
+            width: 100*(x2-x1)/result.width+'%', height: 100*(y2-y1)/result.height+'%'
+          });
+          const label = document.createElement('span');
+          label.textContent = (names[item.label] || item.label) + ' ' + Math.round(item.confidence*100) + '%';
+          labels.push(label.textContent);
+          box.append(label);
+          picture.append(box);
+        }
+        picture.hidden = false;
+        message.textContent = (labels.join('、') || '这张画面未检出五类物品') + ' · ' + result.inference_ms + ' ms';
+      } catch (error) {
+        message.textContent = error.message || '无法连接车端';
+      } finally {
+        button.disabled = false;
+      }
+    });
 
     function selectPane(mode) {
       if (!get('mode-passage')) return;

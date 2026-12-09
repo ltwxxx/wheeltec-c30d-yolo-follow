@@ -21,6 +21,10 @@ def test_checkout_resources_and_model_checksum():
     metadata = json.loads((ROOT / 'models/osnet_x0_25.json').read_text())
     assert hashlib.sha256((ROOT / 'models/osnet_x0_25.onnx').read_bytes()).hexdigest() == metadata['onnx_sha256']
     assert hashlib.sha256((ROOT / 'models/osnet_export_source.py').read_bytes()).hexdigest() == metadata['source_sha256']
+    floor_model = ROOT / 'models/yolo26n-crumpled-paper'
+    metadata = json.loads((floor_model / 'model.json').read_text())
+    for file, key in [('best.pt', 'checkpoint_sha256'), ('best.onnx', 'onnx_sha256')]:
+        assert hashlib.sha256((floor_model / file).read_bytes()).hexdigest() == metadata[key]
 
 
 def test_release_checksums_and_standalone_runtime(tmp_path):
@@ -61,9 +65,12 @@ assert RESOURCE_ROOT == root
 assert config_path('follow_settings.json') == root / 'follow_settings.json'
 assert SETTINGS.camera_to_front_m == json.loads((root / 'follow_settings.json').read_text())['camera_to_front_m']
 assert (root / SETTINGS.reid_model).is_file()
+model = root / 'models/yolo26n-crumpled-paper'
+assert (model / 'best.onnx').is_file() and (model / 'model.json').is_file()
 response = app.test_client().get('/')
 assert response.status_code == 200
 assert 'html' in response.get_data(as_text=True).lower()
+assert b'id="object-detect"' in response.data
 print('standalone runtime resources loaded')
 '''
     env = dict(os.environ)
