@@ -23,9 +23,10 @@ def usable_odom(odom, max_age):
 def drive_limits(health):
     limits = health.get('manual_limits')
     if (health.get('ready') and isinstance(limits, dict)
-            and all(finite(limits.get(k)) and limits[k] >= 0 for k in ('linear_mps', 'turn_rad_s'))):
+            and all(finite(v) and v >= 0 for v in (limits.get('linear_mps'), limits.get('turn_rad_s'),
+                                                   limits.get('spin_rad_s', 0.)))):
         return limits
-    return dict(linear_mps=0., turn_rad_s=0., reason='等待底盘上报遥控限速')
+    return dict(linear_mps=0., turn_rad_s=0., spin_rad_s=0., reason='等待底盘上报遥控限速')
 
 
 def drive_unavailable(frame, health, now, *, starting=False):
@@ -156,4 +157,5 @@ class Teleop:
         forward, turn = self.axes
         limits = drive_limits(health)
         self.reason = '手动驾驶中'
-        return forward * limits['linear_mps'], turn * limits['turn_rad_s']
+        turn_speed = limits['turn_rad_s'] if forward else limits.get('spin_rad_s', limits['turn_rad_s'])
+        return forward * limits['linear_mps'], turn * turn_speed

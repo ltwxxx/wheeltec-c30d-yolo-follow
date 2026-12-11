@@ -3,6 +3,8 @@
   "geometry_verified": true,
   "braking_verified": false,
   "teleop_low_voltage_protection": false,
+  "teleop_max_turn_rad_s": 1.0,
+  "teleop_max_spin_rad_s": 1.8,
   "brake_deceleration_mps2": 0.30,
   "unlocked_cruise_mps": 0.25,
   "unlocked_clearance_m": 1.0,

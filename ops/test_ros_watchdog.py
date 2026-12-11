@@ -38,6 +38,13 @@ executor.add_node(bridge)
 executor.add_node(observer)
 
 
+def send_stationary_odometry():
+    bridge.odometry = (time.monotonic(), 0., 0.)
+
+
+observer.create_timer(.05, send_stationary_odometry)
+
+
 def spin_for(seconds):
     until = time.monotonic() + seconds
     while time.monotonic() < until:
@@ -50,7 +57,8 @@ try:
     assert bridge.publisher.get_subscription_count() == 1, 'Unexpected topic subscribers'
     elapsed = []
     timer_calls.clear()
-    modes = ('automatic', 'manual_forward', 'manual_reverse') * 4
+    modes = ('automatic', 'manual_forward', 'manual_reverse') * 4 + ('pivot_left', 'pivot_right')
+    observed_commands = {}
     manual_speeds, automatic_speeds, low_voltage_trials = [], [], 0
     for trial, mode in enumerate(modes):
         manual = mode != 'automatic'
@@ -64,10 +72,12 @@ try:
         arm_id = bridge.arm(manual=manual)
         health = bridge.health()
         limits = health['manual_limits']
-        direction = -1 if mode == 'manual_reverse' else 1
+        direction = -1 if mode in ('manual_reverse', 'pivot_right') else 1
         forward = direction * limits['linear_mps'] if manual else health['available_forward_mps']
+        turn = direction * limits['turn_rad_s'] if manual else health['max_turn_rad_s']
+        if mode in ('pivot_left', 'pivot_right'):
+            forward, turn = 0., direction * limits['spin_rad_s']
         requested = forward if manual else health['max_forward_mps']
-        turn = direction * limits['turn_rad_s'] if manual else .1
         if low_voltage:
             assert health['battery']['latched'] and health['available_forward_mps'] == 0. and forward != 0.
             low_voltage_trials += 1
@@ -76,6 +86,7 @@ try:
         spin_for(.42)
         moving = [sample for sample in messages if sample[1:] == (forward, turn)]
         assert moving, 'Test topic did not observe the signed drive command'
+        observed_commands[mode] = moving[0][1:]
         (manual_speeds if manual else automatic_speeds).append(moving[0][1])
         zeros = [at for at, v, w in messages if at > moving[-1][0] and v == 0 and w == 0]
         assert zeros and not bridge.active
@@ -86,7 +97,7 @@ try:
     result = {'scope': 'ROS loop timing on isolated /codex_validation/cmd_vel; no chassis motion',
               'watchdog_s': COMMAND_TIMEOUT_S, 'trials': len(elapsed), 'manual_reverse_trials': modes.count('manual_reverse'),
               'manual_speeds_mps': sorted(set(manual_speeds)), 'automatic_speeds_mps': sorted(set(automatic_speeds)),
-              'low_voltage_manual_trials': low_voltage_trials,
+              'low_voltage_manual_trials': low_voltage_trials, 'observed_commands': observed_commands,
               'zero_observed_ms': elapsed,
               'actuator_sha256': hashlib.sha256(implementation.read_bytes()).hexdigest(),
               'timer_intervals': len(timer_calls) - 1, 'timer_period_ms': 50.,

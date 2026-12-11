@@ -6,8 +6,10 @@ import os
 from pathlib import Path
 from .runtime_paths import config_path
 
-VERSION = "2.3.3"
+VERSION = "2.3.4"
 TRIAL_BODY_CLEARANCE_M = 0.10
+MAX_TELEOP_TURN_RAD_S = 1.0
+MAX_TELEOP_SPIN_RAD_S = 1.8
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,8 @@ class Settings:
     acceleration_mps2: float = 0.30
     angular_acceleration_rad_s2: float = 0.60
     max_turn_rad_s: float = 0.25
+    teleop_max_turn_rad_s: float = 0.25
+    teleop_max_spin_rad_s: float = 0.25
     obstacle_clear_s: float = 0.50
     target_grace_s: float = 0.50
     teleop_low_voltage_protection: bool = True
@@ -61,6 +65,9 @@ class Settings:
 def load_settings(path=None):
     path = Path(path or os.environ.get("WHEELTEC_FOLLOW_CONFIG", config_path("follow_settings.json")))
     values = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    # Older configurations used the same limit for all manual steering.
+    values.setdefault("teleop_max_turn_rad_s", values.get("max_turn_rad_s", Settings.max_turn_rad_s))
+    values.setdefault("teleop_max_spin_rad_s", values["teleop_max_turn_rad_s"])
     settings = Settings(**values)
     for key, value in asdict(settings).items():
         default = getattr(Settings(), key)
@@ -101,6 +108,10 @@ def load_settings(path=None):
         raise ValueError("Measured camera offset is required")
     if not 0.05 <= settings.body_half_width_m <= 0.5 or not 0 < settings.max_turn_rad_s <= .25:
         raise ValueError("Invalid chassis limits")
+    if not 0 < settings.teleop_max_turn_rad_s <= MAX_TELEOP_TURN_RAD_S:
+        raise ValueError("Invalid manual turn speed")
+    if not 0 < settings.teleop_max_spin_rad_s <= MAX_TELEOP_SPIN_RAD_S:
+        raise ValueError("Invalid manual spin speed")
     if settings.battery_stop_s < 3 or settings.battery_recover_s < 5:
         raise ValueError("Battery protection intervals cannot be shortened")
     return settings

@@ -15,7 +15,7 @@ from rclpy.node import Node
 from std_msgs.msg import Float32
 
 from .battery_state import BatteryState
-from .follow_settings import SETTINGS, VERSION
+from .follow_settings import MAX_TELEOP_SPIN_RAD_S, SETTINGS, VERSION
 
 
 LOW_FORWARD_MPS = 0.10
@@ -137,7 +137,7 @@ class Actuator(Node):
         if (isinstance(forward, bool) or not isinstance(forward, (int, float))
                 or not math.isfinite(forward) or abs(forward) > MAX_FORWARD_MPS
                 or isinstance(turn, bool) or not isinstance(turn, (int, float))
-                or not math.isfinite(turn) or abs(turn) > MAX_TURN_RAD_S):
+                or not math.isfinite(turn) or abs(turn) > MAX_TELEOP_SPIN_RAD_S):
             raise ValueError("velocity is outside the allowed range")
         if self.publisher.get_subscription_count() < 1:
             raise RuntimeError("底盘 /cmd_vel 订阅端未就绪")
@@ -148,8 +148,11 @@ class Actuator(Node):
                     or type(plan_at) not in (int, float) or not math.isfinite(plan_at)
                     or not self.last_plan_at < plan_at <= now or now - plan_at >= COMMAND_TIMEOUT_S):
                 raise RuntimeError("运动指令已失效")
-            if (forward < 0 and not self.manual) or (self.manual and
-                    (abs(forward) > SETTINGS.max_speed_mps or abs(turn) > SETTINGS.max_turn_rad_s)):
+            turn_limit = MAX_TURN_RAD_S
+            if self.manual:
+                turn_limit = SETTINGS.teleop_max_turn_rad_s if forward else SETTINGS.teleop_max_spin_rad_s
+            if (abs(turn) > turn_limit or (forward < 0 and not self.manual)
+                    or (self.manual and abs(forward) > SETTINGS.max_speed_mps)):
                 raise ValueError("速度超出当前模式的范围")
             battery = self.battery.status(now)
             limit = forward_limit_mps(battery, manual=self.manual)
@@ -172,6 +175,9 @@ class Actuator(Node):
             if self.active and now - self.last_command <= COMMAND_TIMEOUT_S and permitted:
                 self.forward = math.copysign(min(abs(self.forward), limit), self.forward)
                 forward, turn = self.forward, self.turn
+                # Apply the faster pivot rate only after the chassis has stopped translating.
+                if self.manual and (abs(self.odometry[1]) > .01 or now - self.odometry[0] > .25):
+                    turn = math.copysign(min(abs(turn), SETTINGS.teleop_max_turn_rad_s), turn)
             else:
                 if self.active:
                     self.stop_reason = ("等待新的底盘里程计" if not odom_fresh else
@@ -206,7 +212,8 @@ class Actuator(Node):
         elif manual_forward < SETTINGS.max_speed_mps:
             limit_reason = battery_status["reason"]
         manual_limits = {"linear_mps": manual_forward if ready else 0.,
-                         "turn_rad_s": SETTINGS.max_turn_rad_s if ready and manual_forward > 0 else 0.,
+                         "turn_rad_s": SETTINGS.teleop_max_turn_rad_s if ready and manual_forward > 0 else 0.,
+                         "spin_rad_s": SETTINGS.teleop_max_spin_rad_s if ready and manual_forward > 0 else 0.,
                          "low_voltage_protection": SETTINGS.teleop_low_voltage_protection,
                          "reason": limit_reason}
         return {"ok": ready, "manual_limits": manual_limits,

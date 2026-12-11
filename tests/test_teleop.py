@@ -9,7 +9,8 @@ def scene(now):
     frame = dict(observation_id='first', captured_at=now, scan_at=now, sectors={
         side: dict(covered_bins=18, clearance_m=.9) for side in ('front', 'rear', 'left', 'right')
     })
-    health = dict(ready=True, manual_limits=dict(linear_mps=.25, turn_rad_s=.25, reason='', low_voltage_protection=False),
+    health = dict(ready=True, manual_limits=dict(linear_mps=.25, turn_rad_s=1., spin_rad_s=1.8,
+                                                reason='', low_voltage_protection=False),
                   odometry={'age_s': .05, 'at': now, 'pose': [0, 0, 0]})
     return frame, health
 
@@ -24,8 +25,9 @@ def begin(now, axes):
 
 
 @pytest.mark.parametrize('axes,expected', [
-    ((1, 0), (.25, 0.)), ((-1, 0), (-.25, 0.)), ((0, 1), (0., .25)),
-    ((0, -1), (0., -.25)), ((1, 1), (.25, .25)), ((-1, -1), (-.25, -.25)),
+    ((1, 0), (.25, 0.)), ((-1, 0), (-.25, 0.)), ((0, 1), (0., 1.8)),
+    ((0, -1), (0., -1.8)), ((1, 1), (.25, 1.)), ((1, -1), (.25, -1.)),
+    ((-1, 1), (-.25, 1.)), ((-1, -1), (-.25, -1.)),
 ])
 def test_nearby_obstacles_do_not_override_manual_keys_or_deadman(axes, expected):
     drive, cmd, frame, health = begin(10., axes)
@@ -47,7 +49,7 @@ def test_manual_takeover_and_driving_with_missing_partial_or_stale_scan(radar):
     drive, _, _, health = begin(10., (-1, 1))
     frame = dict(observation_id='first', captured_at=10., **radar)
     assert drive_unavailable(frame, health, 10.05, starting=True) == ''
-    assert drive.velocity(frame, health, 10.05) == (-.25, .25)
+    assert drive.velocity(frame, health, 10.05) == (-.25, 1.)
 
 
 @pytest.mark.parametrize('failure', ['stale_camera', 'stale_odom', 'low_battery', 'unseen_frame', 'stale_display'])
@@ -74,7 +76,16 @@ def test_manual_drive_stops_for_video_chassis_and_power_faults(failure):
     assert drive.velocity(frame, health, now) == (0., 0.)
     drive.input(dict(cmd, seq=201, forward=0, turn=0), now)
     drive.input(dict(cmd, seq=202), now+.01)
-    assert drive.velocity(frame, health, now+.01) == (-.25, .25)
+    assert drive.velocity(frame, health, now+.01) == (-.25, 1.)
+
+
+def test_pivot_uses_legacy_bridge_turn_limit_and_rejects_invalid_new_limit():
+    drive, _, frame, health = begin(10., (0, -1))
+    del health['manual_limits']['spin_rad_s']
+    health['manual_limits']['turn_rad_s'] = .18
+    assert drive.velocity(frame, health, 10.02) == (0., -.18)
+    health['manual_limits']['spin_rad_s'] = float('nan')
+    assert drive.velocity(frame, health, 10.03) == (0., 0.)
 
 
 def test_manual_drive_uses_new_limits_on_each_tick_and_stops_if_the_bridge_is_unavailable():

@@ -80,6 +80,8 @@ assert config_path('follow_settings.json') == root / 'follow_settings.json'
 assert SETTINGS.camera_to_front_m == json.loads((root / 'follow_settings.json').read_text())['camera_to_front_m']
 from follow_bridges.follow_settings import SETTINGS as BRIDGE_SETTINGS
 assert SETTINGS.teleop_low_voltage_protection is BRIDGE_SETTINGS.teleop_low_voltage_protection is False
+assert SETTINGS.teleop_max_turn_rad_s == BRIDGE_SETTINGS.teleop_max_turn_rad_s == 1.
+assert SETTINGS.teleop_max_spin_rad_s == BRIDGE_SETTINGS.teleop_max_spin_rad_s == 1.8
 assert SETTINGS.braking_verified is BRIDGE_SETTINGS.braking_verified is False
 assert (root / SETTINGS.reid_model).is_file()
 model = root / 'models/yolo26n-crumpled-paper'

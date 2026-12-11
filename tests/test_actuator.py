@@ -96,16 +96,16 @@ def test_stale_battery_or_odometry_cannot_report_ready_or_allow_motion(actuator)
 
 def test_only_manual_lease_can_reverse_and_its_watchdog_remains_active(actuator):
     bridge, clock = actuator
-    command = dict(active=True, arm_id=bridge.arm(), plan_at=clock[0], forward_mps=-.25, turn_rad_s=.25)
+    command = dict(active=True, arm_id=bridge.arm(), plan_at=clock[0], forward_mps=-.25, turn_rad_s=1.)
     with pytest.raises(ValueError):
         bridge.accept(command)
     command['arm_id'] = bridge.arm(manual=True)
-    for forward, turn in ((-.26, 0.), (.26, 0.), (0., .26), (0., -.26)):
+    for forward, turn in ((-.26, 0.), (.26, 0.), (.25, 1.01), (-.25, -1.01), (0., 1.81), (0., -1.81)):
         with pytest.raises(ValueError):
             bridge.accept(dict(command, forward_mps=forward, turn_rad_s=turn))
     bridge.accept(command)
     bridge.tick()
-    assert bridge.publisher.messages[-1] == (-.25, .25)
+    assert bridge.publisher.messages[-1] == (-.25, 1.)
     clock[0] += .3
     bridge.tick()
     assert bridge.publisher.messages[-1] == (0., 0.)
@@ -114,6 +114,35 @@ def test_only_manual_lease_can_reverse_and_its_watchdog_remains_active(actuator)
         bridge.accept(dict(command, plan_at=clock[0]))
     with pytest.raises(ValueError):
         bridge.accept(dict(command, arm_id=bridge.arm(), plan_at=clock[0]))
+
+
+@pytest.mark.parametrize('direction', [-1, 1])
+def test_fast_pivot_requires_manual_takeover_and_fresh_stationary_odometry(actuator, direction):
+    bridge, clock = actuator
+    normal = bridge.arm()
+    pivot = dict(active=True, plan_at=clock[0], forward_mps=0., turn_rad_s=direction*1.8)
+    for rate in (1., 1.8):
+        with pytest.raises(ValueError):
+            bridge.accept(dict(pivot, arm_id=normal, mode='teleop', turn_rad_s=direction*rate))
+    manual = bridge.arm(manual=True)
+    bridge.odometry = (clock[0], .2, 0.)
+    bridge.accept(dict(pivot, arm_id=manual))
+    bridge.tick()
+    assert bridge.publisher.messages[-1] == (0., direction*1.)
+    bridge.odometry = (clock[0]-.3, 0., 0.)
+    bridge.tick()
+    assert bridge.publisher.messages[-1] == (0., direction*1.)
+    bridge.odometry = (clock[0], 0., 0.)
+    bridge.tick()
+    assert bridge.publisher.messages[-1] == (0., direction*1.8)
+    bridge.stop()
+    assert bridge.publisher.messages[-1] == (0., 0.)
+    new_lease = bridge.arm()
+    with pytest.raises(RuntimeError):
+        bridge.accept(dict(pivot, arm_id=manual))
+    bridge.accept(dict(pivot, arm_id=new_lease, turn_rad_s=direction*.25))
+    bridge.tick()
+    assert bridge.publisher.messages[-1] == (0., direction*.25)
 
 
 @pytest.mark.parametrize('protected,commissioned,voltage,limit,auto_limit,reason', [
@@ -128,13 +157,14 @@ def test_manual_limits_match_signed_output_and_configured_steering(
     import follow_bridges.follow_actuator as module
     bridge, clock = actuator
     monkeypatch.setattr(module, 'SETTINGS', replace(module.SETTINGS, braking_verified=commissioned,
-                                                    teleop_low_voltage_protection=protected, max_turn_rad_s=.21))
+                                                    teleop_low_voltage_protection=protected, teleop_max_turn_rad_s=.21,
+                                                    teleop_max_spin_rad_s=.4))
     clock[0] += 1.2
     bridge.odometry = (clock[0], 0., 0.)
     bridge.on_battery_voltage(types.SimpleNamespace(data=voltage))
     lease = bridge.arm(manual=True)
     assert bridge.health()['available_forward_mps'] == auto_limit
-    assert bridge.health()['manual_limits'] == dict(linear_mps=limit, turn_rad_s=.21, reason=reason,
+    assert bridge.health()['manual_limits'] == dict(linear_mps=limit, turn_rad_s=.21, spin_rad_s=.4, reason=reason,
                                                     low_voltage_protection=protected)
     for direction in (1, -1):
         clock[0] += .01
@@ -149,7 +179,7 @@ def test_manual_limits_match_signed_output_and_configured_steering(
     limits = bridge.health()['manual_limits']
     assert bridge.health()['available_forward_mps'] == 0.
     if protected:
-        assert limits['linear_mps'] == limits['turn_rad_s'] == 0. and limits['reason']
+        assert limits['linear_mps'] == limits['turn_rad_s'] == limits['spin_rad_s'] == 0. and limits['reason']
         assert bridge.publisher.messages[-1] == (0., 0.)
     else:
         assert limits['linear_mps'] == .25 and limits['reason'] == ''

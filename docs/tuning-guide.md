@@ -2,6 +2,10 @@
 
 在项目根目录编辑 [config/follow_settings.json](../config/follow_settings.json)，测试并部署后生效。这是车端的启动配置。JSON 里省略的参数沿用 [src/follow_settings.py](../src/follow_settings.py) 的默认值。控制页显示车头净距、当前限速原因、下发速度和里程计速度，可以用这些数据判断改动是否达到了预期。
 
+## WASD 手动转向
+
+单按 A/D 时，`teleop_max_spin_rad_s` 决定原地转向速度，本车设为 1.80 rad/s。按住 W/S 同时按 A/D 时，`teleop_max_turn_rad_s` 决定行进中的转弯速度，本车设为 1.00 rad/s。倒车时同样适用。遥控页显示两个上限。旧配置省略这两项时，沿用原来的 `max_turn_rad_s`。
+
 ## 不认主跟随的巡航速度
 
 在 [控制页](http://127.0.0.1:8769/) 点击「启动不认主跟随」。小车优先保留正在跟随的人；人物消失时停车等待，已有目标消失持续 0.50 秒后才允许选择其他人。新目标需要连续画面确认后起步。

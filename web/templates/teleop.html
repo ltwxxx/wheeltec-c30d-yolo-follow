@@ -90,7 +90,8 @@
       el('reason').textContent = notice || status?.unavailable || (lease ? status?.reason : status?.active ? '其他页面正在驾驶' : status?.reason) || '等待车端状态';
       const limits = online && status?.speed_limits;
       el('limits').textContent = limits
-        ? [`前进 / 倒车 ${limits.linear_mps.toFixed(2)} m/s`, `转向 ${limits.turn_rad_s.toFixed(2)} rad/s`,
+        ? [`前进 / 倒车 ${limits.linear_mps.toFixed(2)} m/s`, `行进转弯 ${limits.turn_rad_s.toFixed(2)} rad/s`,
+           `原地转向 ${(limits.spin_rad_s ?? limits.turn_rad_s).toFixed(2)} rad/s`,
            limits.low_voltage_protection === false ? '手动低压保护已关闭' : '', limits.reason].filter(Boolean).join(' · ')
         : '—';
       for (const key of keys) { key.disabled = !lease; key.classList.toggle('held', !!lease && held(key.dataset.key)); }
