@@ -1,4 +1,5 @@
 """ROS stub exercises real actuator logic without accessing a robot."""
+from dataclasses import replace
 import sys
 import types
 import pytest
@@ -95,16 +96,16 @@ def test_stale_battery_or_odometry_cannot_report_ready_or_allow_motion(actuator)
 
 def test_only_manual_lease_can_reverse_and_its_watchdog_remains_active(actuator):
     bridge, clock = actuator
-    command = dict(active=True, arm_id=bridge.arm(), plan_at=clock[0], forward_mps=-.04, turn_rad_s=0.)
+    command = dict(active=True, arm_id=bridge.arm(), plan_at=clock[0], forward_mps=-.25, turn_rad_s=.25)
     with pytest.raises(ValueError):
         bridge.accept(command)
     command['arm_id'] = bridge.arm(manual=True)
-    for forward, turn in ((-.05, 0.), (.09, 0.), (0., .22)):
+    for forward, turn in ((-.26, 0.), (.26, 0.), (0., .26), (0., -.26)):
         with pytest.raises(ValueError):
             bridge.accept(dict(command, forward_mps=forward, turn_rad_s=turn))
     bridge.accept(command)
     bridge.tick()
-    assert bridge.publisher.messages[-1] == (-.04, 0.)
+    assert bridge.publisher.messages[-1] == (-.07, .25)
     clock[0] += .3
     bridge.tick()
     assert bridge.publisher.messages[-1] == (0., 0.)
@@ -113,6 +114,36 @@ def test_only_manual_lease_can_reverse_and_its_watchdog_remains_active(actuator)
         bridge.accept(dict(command, plan_at=clock[0]))
     with pytest.raises(ValueError):
         bridge.accept(dict(command, arm_id=bridge.arm(), plan_at=clock[0]))
+
+
+@pytest.mark.parametrize('commissioned,voltage,limit,reason', [
+    (False, 11.4, .07, '制动距离待标定'),
+    (True, 11.4, .25, ''),
+    (True, 10.65, .10, '电池电压偏低'),
+])
+def test_manual_limits_match_signed_output_and_configured_steering(actuator, monkeypatch,
+                                                                    commissioned, voltage, limit, reason):
+    import follow_bridges.follow_actuator as module
+    bridge, clock = actuator
+    monkeypatch.setattr(module, 'SETTINGS', replace(module.SETTINGS, braking_verified=commissioned, max_turn_rad_s=.21))
+    clock[0] += 1.2
+    bridge.odometry = (clock[0], 0., 0.)
+    bridge.on_battery_voltage(types.SimpleNamespace(data=voltage))
+    lease = bridge.arm(manual=True)
+    assert bridge.health()['manual_limits'] == dict(linear_mps=limit, turn_rad_s=.21, reason=reason)
+    for direction in (1, -1):
+        clock[0] += .01
+        command = dict(active=True, arm_id=lease, plan_at=clock[0], forward_mps=direction*.25)
+        with pytest.raises(ValueError):
+            bridge.accept(dict(command, turn_rad_s=direction*.22))
+        bridge.accept(dict(command, turn_rad_s=direction*.21))
+        bridge.tick()
+        assert bridge.publisher.messages[-1] == (direction*limit, direction*.21)
+    bridge.battery.latched = True
+    bridge.tick()
+    limits = bridge.health()['manual_limits']
+    assert limits['linear_mps'] == limits['turn_rad_s'] == 0. and limits['reason']
+    assert bridge.publisher.messages[-1] == (0., 0.)
 
 
 def test_arm_and_stop_accept_empty_http_bodies(actuator):

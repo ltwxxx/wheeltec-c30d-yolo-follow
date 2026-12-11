@@ -54,7 +54,8 @@
           <div class="actions"><button class="primary" id="arm" disabled>接管遥控</button><button class="stop" id="stop">立即停车</button></div>
         </div>
         <div class="measure"><div><span>实际速度</span><output id="speed">—</output></div><div><span>电量估算</span><output id="battery">—</output></div></div>
-      </div><div class="row tools"><div class="row"><button id="mapping" disabled>开始雷达建图</button><span class="small" id="mapMode">读取地图服务中</span></div><a href="/room">房间地图与禁入区 ↗</a></div></section>
+      </div><div class="foot"><span>当前遥控上限</span><span id="limits">—</span></div>
+      <div class="row tools"><div class="row"><button id="mapping" disabled>开始雷达建图</button><span class="small" id="mapMode">读取地图服务中</span></div><a href="/room">房间地图与禁入区 ↗</a></div></section>
     </div>
   </main>
   <script>
@@ -87,6 +88,10 @@
       el('arm').disabled = !online || !live || pendingArm || !!lease || status?.active || !!status?.unavailable;
       el('arm').textContent = lease ? '已接管遥控' : pendingArm ? '正在接管' : '接管遥控';
       el('reason').textContent = notice || status?.unavailable || (lease ? status?.reason : status?.active ? '其他页面正在驾驶' : status?.reason) || '等待车端状态';
+      const limits = online && status?.speed_limits;
+      el('limits').textContent = limits
+        ? [`前进 / 倒车 ${limits.linear_mps.toFixed(2)} m/s`, `转向 ${limits.turn_rad_s.toFixed(2)} rad/s`, limits.reason].filter(Boolean).join(' · ')
+        : '—';
       for (const key of keys) { key.disabled = !lease; key.classList.toggle('held', !!lease && held(key.dataset.key)); }
       el('reset').disabled = !online || !points.length || !!lease || status?.active;
       el('export').disabled = !points.length;

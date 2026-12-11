@@ -15,7 +15,7 @@ from rclpy.node import Node
 from std_msgs.msg import Float32
 
 from .battery_state import BatteryState
-from .follow_settings import SETTINGS, TELEOP_FORWARD_MPS, TELEOP_REVERSE_MPS, TELEOP_TURN_RAD_S, VERSION
+from .follow_settings import SETTINGS, VERSION
 
 
 LOW_FORWARD_MPS = 0.10
@@ -127,7 +127,7 @@ class Actuator(Node):
         forward = payload.get("forward_mps")
         turn = payload.get("turn_rad_s")
         if (isinstance(forward, bool) or not isinstance(forward, (int, float))
-                or not math.isfinite(forward) or not -TELEOP_REVERSE_MPS <= forward <= MAX_FORWARD_MPS
+                or not math.isfinite(forward) or abs(forward) > MAX_FORWARD_MPS
                 or isinstance(turn, bool) or not isinstance(turn, (int, float))
                 or not math.isfinite(turn) or abs(turn) > MAX_TURN_RAD_S):
             raise ValueError("velocity is outside the allowed range")
@@ -141,7 +141,7 @@ class Actuator(Node):
                     or not self.last_plan_at < plan_at <= now or now - plan_at >= COMMAND_TIMEOUT_S):
                 raise RuntimeError("运动指令已失效")
             if (forward < 0 and not self.manual) or (self.manual and
-                    (forward > TELEOP_FORWARD_MPS or abs(turn) > TELEOP_TURN_RAD_S)):
+                    (abs(forward) > SETTINGS.max_speed_mps or abs(turn) > SETTINGS.max_turn_rad_s)):
                 raise ValueError("速度超出当前模式的范围")
             if self._available_forward_mps(now) <= 0:
                 raise RuntimeError(self.battery.status(now)["reason"])
@@ -187,7 +187,18 @@ class Actuator(Node):
             reason = self.stop_reason
         voltage = round(battery[1], 2) if battery and now - battery[0] <= BATTERY_SAMPLE_TIMEOUT_S else None
         subscribers = self.publisher.get_subscription_count()
-        return {"ok": subscribers > 0 and odom is not None and now - odom[0] <= 1.,
+        ready = subscribers > 0 and odom is not None and now - odom[0] <= 1.
+        limit_reason = ""
+        if not ready:
+            limit_reason = "等待底盘连接"
+        elif available_forward_mps == 0 or battery_status["limit_mps"] < SETTINGS.forward_ceiling_mps:
+            limit_reason = battery_status["reason"]
+        elif SETTINGS.forward_ceiling_mps < SETTINGS.max_speed_mps:
+            limit_reason = "制动距离待标定"
+        manual_limits = {"linear_mps": available_forward_mps if ready else 0.,
+                         "turn_rad_s": SETTINGS.max_turn_rad_s if ready and available_forward_mps > 0 else 0.,
+                         "reason": limit_reason}
+        return {"ok": ready, "manual_limits": manual_limits,
                 "subscribers": subscribers, "active": active, "command_age_s": age, "bridge_time": now,
                 "battery_voltage": voltage, "max_forward_mps": MAX_FORWARD_MPS,
                 "available_forward_mps": available_forward_mps,

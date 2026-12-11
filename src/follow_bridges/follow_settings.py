@@ -6,11 +6,8 @@ import os
 from pathlib import Path
 from .runtime_paths import config_path
 
-VERSION = "2.3.1"
+VERSION = "2.3.2"
 TRIAL_BODY_CLEARANCE_M = 0.10
-TELEOP_FORWARD_MPS = 0.07
-TELEOP_REVERSE_MPS = 0.04
-TELEOP_TURN_RAD_S = 0.15
 
 
 @dataclass(frozen=True)

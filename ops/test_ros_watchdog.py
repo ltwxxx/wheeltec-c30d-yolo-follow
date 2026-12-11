@@ -59,7 +59,8 @@ try:
         messages.clear()
         reverse = trial % 2 == 1
         arm_id = bridge.arm(manual=True) if reverse else bridge.arm()
-        forward, turn = (-.04, -.1) if reverse else (.07, .1)
+        limits = bridge.health()['manual_limits']
+        forward, turn = (-limits['linear_mps'], -limits['turn_rad_s']) if reverse else (.07, .1)
         started = time.monotonic()
         bridge.accept({'active': True, 'plan_at': started, 'arm_id': arm_id, 'forward_mps': forward, 'turn_rad_s': turn})
         spin_for(.42)

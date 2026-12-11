@@ -2,14 +2,15 @@ import math
 
 import pytest
 
-from teleop import INPUT_TIMEOUT, OdomTrail, Teleop, drive_unavailable
+from teleop import INPUT_TIMEOUT, OdomTrail, Teleop, drive_limits, drive_unavailable
 
 
 def scene(now):
     frame = dict(observation_id='first', captured_at=now, scan_at=now, sectors={
         side: dict(covered_bins=18, clearance_m=.9) for side in ('front', 'rear', 'left', 'right')
     })
-    health = dict(ready=True, available_forward_mps=.07, odometry={'age_s': .05, 'at': now, 'pose': [0, 0, 0]})
+    health = dict(ready=True, manual_limits=dict(linear_mps=.07, turn_rad_s=.25, reason='制动距离待标定'),
+                  odometry={'age_s': .05, 'at': now, 'pose': [0, 0, 0]})
     return frame, health
 
 
@@ -23,8 +24,8 @@ def begin(now, axes):
 
 
 @pytest.mark.parametrize('axes,expected', [
-    ((1, 0), (.07, 0.)), ((-1, 0), (-.04, 0.)), ((0, 1), (0., .15)),
-    ((0, -1), (0., -.15)), ((1, 1), (.07, .15)), ((-1, -1), (-.04, -.15)),
+    ((1, 0), (.07, 0.)), ((-1, 0), (-.07, 0.)), ((0, 1), (0., .25)),
+    ((0, -1), (0., -.25)), ((1, 1), (.07, .25)), ((-1, -1), (-.07, -.25)),
 ])
 def test_nearby_obstacles_do_not_override_manual_keys_or_deadman(axes, expected):
     drive, cmd, frame, health = begin(10., axes)
@@ -46,7 +47,7 @@ def test_manual_takeover_and_driving_with_missing_partial_or_stale_scan(radar):
     drive, _, _, health = begin(10., (-1, 1))
     frame = dict(observation_id='first', captured_at=10., **radar)
     assert drive_unavailable(frame, health, 10.05, starting=True) == ''
-    assert drive.velocity(frame, health, 10.05) == (-.04, .15)
+    assert drive.velocity(frame, health, 10.05) == (-.07, .25)
 
 
 @pytest.mark.parametrize('failure', ['stale_camera', 'stale_odom', 'low_battery', 'unseen_frame', 'stale_display'])
@@ -58,7 +59,7 @@ def test_manual_drive_stops_for_video_chassis_and_power_faults(failure):
     elif failure == 'stale_odom':
         health['odometry']['age_s'] = .35
     elif failure == 'low_battery':
-        health['available_forward_mps'] = 0.
+        health['manual_limits'] = dict(linear_mps=0., turn_rad_s=0., reason='低电压保护')
     elif failure == 'unseen_frame':
         drive.input(dict(cmd, seq=2, frame='never offered'), now)
     else:
@@ -73,7 +74,19 @@ def test_manual_drive_stops_for_video_chassis_and_power_faults(failure):
     assert drive.velocity(frame, health, now) == (0., 0.)
     drive.input(dict(cmd, seq=201, forward=0, turn=0), now)
     drive.input(dict(cmd, seq=202), now+.01)
-    assert drive.velocity(frame, health, now+.01) == (-.04, .15)
+    assert drive.velocity(frame, health, now+.01) == (-.07, .25)
+
+
+def test_manual_drive_uses_new_limits_on_each_tick_and_stops_if_the_bridge_is_unavailable():
+    drive, _, frame, health = begin(10., (-1, 1))
+    for limit in (.25, .10, .07):
+        health['manual_limits'] = dict(linear_mps=limit, turn_rad_s=.2, reason='')
+        assert drive.velocity(frame, health, 10.01) == (-limit, .2)
+    health.pop('manual_limits')
+    assert drive_unavailable(frame, health, 10.02, starting=True)
+    assert drive.velocity(frame, health, 10.02) == (0., 0.)
+    health.update(manual_limits=dict(linear_mps=.25, turn_rad_s=.25, reason=''), ready=False)
+    assert drive_limits(health)['linear_mps'] == drive_limits(health)['turn_rad_s'] == 0.
 
 
 def test_late_keydown_and_other_tab_cannot_undo_keyup():

@@ -3,8 +3,6 @@ from collections import deque
 import math
 import secrets
 
-from follow_settings import TELEOP_FORWARD_MPS, TELEOP_REVERSE_MPS, TELEOP_TURN_RAD_S
-
 
 INPUT_TIMEOUT = .22
 VIDEO_TIMEOUT = .35
@@ -22,13 +20,24 @@ def usable_odom(odom, max_age):
             and finite(odom.get('at')) and finite(age) and 0 <= age <= max_age)
 
 
+def drive_limits(health):
+    limits = health.get('manual_limits')
+    if (health.get('ready') and isinstance(limits, dict)
+            and all(finite(limits.get(k)) and limits[k] >= 0 for k in ('linear_mps', 'turn_rad_s'))):
+        return limits
+    return dict(linear_mps=0., turn_rad_s=0., reason='等待底盘上报遥控限速')
+
+
 def drive_unavailable(frame, health, now, *, starting=False):
     if not health.get('ready'):
         return '等待底盘连接'
     battery = health.get('battery') or {}
-    limit = health.get('available_forward_mps')
-    if not (finite(limit) and limit > 0) and not (starting and battery.get('recoverable')):
-        return battery.get('reason') or '等待电池数据'
+    limits = drive_limits(health)
+    if limits['linear_mps'] <= 0:
+        if not battery.get('latched'):
+            return limits.get('reason') or '等待电池数据'
+        if not (starting and battery.get('recoverable')):
+            return battery.get('reason') or '低电压保护'
     odom = health.get('odometry') or {}
     if not usable_odom(odom, .8 if starting else .25):
         return '等待新的里程计数据'
@@ -145,6 +154,6 @@ class Teleop:
             self.reason = reason + '，松键后重试'
             return 0., 0.
         forward, turn = self.axes
-        speed = TELEOP_FORWARD_MPS if forward > 0 else TELEOP_REVERSE_MPS
+        limits = drive_limits(health)
         self.reason = '手动驾驶中'
-        return forward * min(speed, health['available_forward_mps']), turn * TELEOP_TURN_RAD_S
+        return forward * limits['linear_mps'], turn * limits['turn_rad_s']

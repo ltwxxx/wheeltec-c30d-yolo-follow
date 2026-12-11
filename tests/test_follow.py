@@ -334,7 +334,8 @@ def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, mon
     client = viewer.app.test_client()
     now = viewer.time.monotonic()
     odom = dict(age_s=.02, at=now, pose=[1., 2., 0.], forward_mps=0., turn_rad_s=0.)
-    health = dict(HEALTH, ok=True, bridge_time=now, active=False, odometry=odom)
+    limits = dict(linear_mps=.07, turn_rad_s=.25, reason='制动距离待标定')
+    health = dict(HEALTH, ok=True, bridge_time=now, active=False, odometry=odom, manual_limits=limits)
     calls = []
     def bridge(method, path, payload=None):
         calls.append((path, payload))
@@ -349,6 +350,7 @@ def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, mon
     def start():
         return client.post('/teleop/start', json={'start_status': client.get('/teleop/state').json['start_status']})
     token = start().json['token']
+    assert client.get('/teleop/state').json['speed_limits'] == limits
     # A new scan sees an obstacle in every direction after manual takeover.
     viewer.passage.frame.update(scan_at=now, sectors={
         side: dict(clearance_m=.01, covered_bins=18) for side in ('front', 'rear', 'left', 'right')
@@ -367,7 +369,7 @@ def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, mon
     assert client.post('/teleop/input', json=command).status_code == 200
     viewer.plan_tick(viewer.time.monotonic())
     viewer.send_latest_command()
-    assert calls[-1][1]['active'] and calls[-1][1]['forward_mps'] == -.04 and calls[-1][1]['turn_rad_s'] == .15
+    assert calls[-1][1]['active'] and calls[-1][1]['forward_mps'] == -.07 and calls[-1][1]['turn_rad_s'] == .25
     # A key release also invalidates a plan already waiting for dispatch.
     viewer.plan_tick(viewer.time.monotonic())
     assert client.post('/teleop/input', json=dict(command, seq=3, forward=0, turn=0)).status_code == 200

@@ -16,7 +16,7 @@ from follow_session import FollowSession
 from multimodal import Passage, TRIAL_SECONDS, TRIAL_STARTUP_SECONDS, TRIAL_SPEED_MPS, trial_clearance_reason
 from object_search import ObjectSearch
 from search_patrol import NavClient, Patrol, bridge as room_bridge, load_grid
-from teleop import OdomTrail, Teleop, VIDEO_TIMEOUT, drive_unavailable
+from teleop import OdomTrail, Teleop, VIDEO_TIMEOUT, drive_limits, drive_unavailable
 from follow_settings import SETTINGS, VERSION
 from runtime_paths import RESOURCE_ROOT, TEMPLATES_DIR, config_path
 import threading
@@ -983,7 +983,7 @@ def teleop_state():
         health = health_view(now)
         reason = teleop_conflict() or drive_unavailable(passage.frame, health, now, starting=True)
         return dict(active=bool(teleop.token), reason=teleop.reason, unavailable=reason,
-                    battery=health.get('battery'), odometry=health.get('odometry'),
+                    speed_limits=drive_limits(health), battery=health.get('battery'), odometry=health.get('odometry'),
                     trail=teleop.trail.snapshot(request.args.get('track'), request.args.get('offset', 0, type=int)),
                     start_status=[BOOT_MARKER, now, start_generation])
 
