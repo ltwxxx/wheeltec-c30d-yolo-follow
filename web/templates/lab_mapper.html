@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#192525">
+  <title>实验室空间采集 · WHEELTEC C30D</title>
+  <style>
+    :root{color-scheme:light;--page:#eef1eb;--paper:#fff;--ink:#192724;--muted:#607067;--line:#d4dcd3;--deep:#192525;--lime:#c7f16f;--good:#216b49;--warn:#835511;--bad:#a53230}
+    *{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:15px/1.5 Inter,"Microsoft YaHei",system-ui,sans-serif}
+    header{background:var(--deep);color:#f4f7ed;border-bottom:3px solid #afd96b}header>div,main{width:min(1600px,100%);margin:auto;padding-inline:clamp(16px,3vw,44px)}header>div{min-height:60px;display:flex;align-items:center;justify-content:space-between;gap:16px}header a{color:var(--lime);text-decoration:none}header strong{letter-spacing:.06em}
+    main{padding-block:22px 42px}h1,h2,p{margin:0}h1{font-size:clamp(25px,3vw,36px);line-height:1.15}h2{font-size:18px}.intro{display:flex;align-items:end;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}.subtitle,.meta{color:var(--muted);font-size:13px}.subtitle{margin-top:6px}
+    .toolbar{display:flex;align-items:end;gap:8px;flex-wrap:wrap;padding:13px;margin-bottom:14px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}button,input{font:inherit}button{min-height:40px;padding:7px 12px;border:1px solid #b7c5b7;border-radius:8px;background:white;color:var(--ink);font-weight:650;cursor:pointer}button:hover:enabled{border-color:#155647}button:disabled{opacity:.55;cursor:default}.primary{background:var(--lime);border-color:#b2da63}.danger{background:#fcebe8;border-color:#dfaaa2;color:var(--bad)}label{display:grid;gap:3px;color:var(--muted);font-size:12px}input{width:94px;min-height:40px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:white}.toolbar .spacer{flex:1}.status{min-height:1.5em;margin:0 2px 12px;color:var(--muted);font-size:13px}.status[data-tone="good"]{color:var(--good)}.status[data-tone="warn"]{color:var(--warn)}.status[data-tone="bad"]{color:var(--bad)}
+    .panels{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.84fr) minmax(0,1.25fr);gap:13px;align-items:stretch}.panel{min-width:0;overflow:hidden;border:1px solid var(--line);border-radius:12px;background:var(--paper)}.panel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:13px 15px;border-bottom:1px solid var(--line)}.pill{padding:2px 8px;border-radius:99px;background:#edf2e9;color:var(--muted);font-size:11px;white-space:nowrap}.view{position:relative;display:grid;place-items:center;min-height:380px;background:#12201e}.view img{display:block;width:100%;height:100%;min-height:380px;object-fit:contain}.canvas-wrap{height:440px;background:#15241f}.canvas-wrap canvas{display:block;width:100%;height:100%;touch-action:none}.canvas-help{padding:8px 12px;color:var(--muted);font-size:12px;border-top:1px solid var(--line)}.camera-note{padding:9px 13px;color:var(--muted);font-size:12px;border-top:1px solid var(--line)}
+    .notice{margin-top:14px;padding:12px 14px;border:1px solid #e1d6b3;border-radius:10px;background:#fff9e9;color:#655321;font-size:13px}.notice strong{color:#433815}.facts{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-variant-numeric:tabular-nums}.facts span{white-space:nowrap}
+    @media(max-width:1050px){.panels{grid-template-columns:1fr 1fr}.panel.model{grid-column:1/-1}.canvas-wrap{height:400px}}
+    @media(max-width:680px){header>div{min-height:52px}.panels{grid-template-columns:1fr}.panel.model{grid-column:auto}.view,.view img{min-height:250px}.canvas-wrap{height:330px}.toolbar{align-items:stretch}.toolbar .spacer{display:none}.toolbar button{flex:1 1 40%}label{flex:1 1 30%}}
+  </style>
+</head>
+<body>
+  <header><div><strong>WHEELTEC · C30D</strong><a href="/">返回小车控制台</a></div></header>
+  <main>
+    <div class="intro">
+      <div><h1>实验室空间采集</h1><p class="subtitle">相机、二维激光扫描与 SLAM 环境预览</p></div>
+      <span class="meta" id="map-meta">等待地图</span>
+    </div>
+    <section class="toolbar" aria-label="建图与导出">
+      <button class="primary" id="start">开始二维 SLAM</button>
+      <button id="refresh">读取当前地图</button>
+      <button class="danger" id="stop">结束采集</button>
+      <label>挤出墙高 (m)<input id="wall-height" type="number" min="0.5" max="8" step="0.1" value="2.5"></label>
+      <label>最小墙厚 (m)<input id="wall-thickness" type="number" min="0.03" max="0.5" step="0.01" value="0.08"></label>
+      <button class="primary" id="export">导出 MuJoCo MJCF</button>
+    </section>
+    <p class="status" id="status" role="status" aria-live="polite">等待连接车端传感器和地图服务。</p>
+    <div class="panels">
+      <section class="panel">
+        <div class="panel-head"><h2>前视相机</h2><span class="pill" id="camera-state">等待图像</span></div>
+        <div class="view"><img id="camera" src="/video" alt="小车前视相机实时画面"></div>
+        <p class="camera-note">画面来自车端实时视频流。页面只读相机，不发送底盘运动指令。</p>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>二维激光雷达</h2><span class="pill" id="scan-state">等待扫描</span></div>
+        <div class="canvas-wrap"><canvas id="scan" aria-label="二维激光雷达实时扫描图"></canvas></div>
+        <p class="canvas-help">车头朝上 · 原始 LaserScan 极坐标显示</p>
+      </section>
+      <section class="panel model">
+        <div class="panel-head"><h2>SLAM 三维预览</h2><span><span class="pill" id="model-state">等待地图</span> <span class="pill" id="cloud-state">等待 RGB-D</span></span></div>
+        <div class="canvas-wrap"><canvas id="model" aria-label="由二维 SLAM 地图挤出的三维环境预览"></canvas></div>
+        <p class="canvas-help">拖动旋转 · 滚轮缩放 · 平面扫描地图按设定高度挤出</p>
+      </section>
+    </div>
+    <aside class="notice">
+      <strong>当前模型精度：</strong>彩色深度点按 SLAM 的 map 坐标配准并累积；二维占据格按设定高度挤出，作为静态碰撞墙体。MJCF 中的 RGB-D 点以可视球体导出，不参与碰撞。点云仍是稀疏表面采样，尚未生成连续网格或自动识别家具。开始 SLAM 不会驱动车辆；请使用现有安全的人工方式移动小车，采集结束前先导出场景。
+      <div class="facts" id="facts"><span>地图：—</span><span>已知障碍：—</span><span>导出墙段：—</span></div>
+    </aside>
+  </main>
+  <script>
+    const by=id=>document.getElementById(id);
+    const scanCanvas=by('scan'), modelCanvas=by('model');
+    let scanData=null, modelData=null, mapData=null, busy=false, mappingActive=false;
+    const cloudVoxels=new Map(),cloudVoxelSize=.08,maxCloudVoxels=8000;
+    let lastCloudStamp=null;
+    const orbit={yaw:0.72,pitch:0.62,zoom:1,panX:0,panY:0,drag:null};
+
+    function status(message,tone=''){
+      by('status').textContent=message;
+      by('status').dataset.tone=tone;
+    }
+    async function api(path,options={}){
+      const response=await fetch('/lab/'+path,{cache:'no-store',...options});
+      const type=response.headers.get('content-type')||'';
+      const value=type.includes('json')?await response.json():await response.text();
+      if(!response.ok)throw new Error((value&&value.error)||`请求失败 (${response.status})`);
+      return value;
+    }
+    function resize(canvas){
+      const rect=canvas.getBoundingClientRect(), dpr=window.devicePixelRatio||1;
+      const width=Math.max(1,Math.round(rect.width*dpr)),height=Math.max(1,Math.round(rect.height*dpr));
+      if(canvas.width!==width||canvas.height!==height){canvas.width=width;canvas.height=height;}
+      const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);
+      return {ctx,width:rect.width,height:rect.height};
+    }
+    function drawScan(){
+      const {ctx,width,height}=resize(scanCanvas),cx=width/2,cy=height/2, radius=Math.max(10,Math.min(width,height)*.43);
+      ctx.clearRect(0,0,width,height);ctx.fillStyle='#15241f';ctx.fillRect(0,0,width,height);
+      ctx.strokeStyle='#496157';ctx.lineWidth=1;
+      for(let i=1;i<=3;i++){ctx.beginPath();ctx.arc(cx,cy,radius*i/3,0,Math.PI*2);ctx.stroke();}
+      ctx.beginPath();ctx.moveTo(cx,cy-radius);ctx.lineTo(cx,cy+radius);ctx.moveTo(cx-radius,cy);ctx.lineTo(cx+radius,cy);ctx.stroke();
+      ctx.fillStyle='#d2f08b';ctx.beginPath();ctx.moveTo(cx,cy-radius*.07);ctx.lineTo(cx-radius*.045,cy+radius*.06);ctx.lineTo(cx+radius*.045,cy+radius*.06);ctx.closePath();ctx.fill();
+      if(!scanData||!Array.isArray(scanData.ranges)){ctx.fillStyle='#c0cdc2';ctx.font='13px sans-serif';ctx.textAlign='center';ctx.fillText('等待有效 LaserScan',cx,cy+radius+22);return;}
+      const maxRange=Math.min(Number(scanData.range_max)||8,8), scale=radius/maxRange;
+      ctx.fillStyle='#b8ed83';
+      for(let i=0;i<scanData.ranges.length;i++){
+        const range=scanData.ranges[i];
+        if(!Number.isFinite(range)||range<scanData.range_min||range>maxRange)continue;
+        const angle=scanData.angle_min+i*scanData.angle_increment;
+        const x=cx-Math.sin(angle)*range*scale,y=cy-Math.cos(angle)*range*scale;
+        ctx.fillRect(x-1.4,y-1.4,2.8,2.8);
+      }
+      ctx.fillStyle='#c0cdc2';ctx.font='11px sans-serif';ctx.textAlign='left';ctx.fillText(`${maxRange.toFixed(0)} m`,cx+4,cy-radius+12);
+    }
+    function project(x,y,z,width,height,scale,cx,cy){
+      const centerX=modelData?(modelData.bounds.min_x+modelData.bounds.max_x)/2:0;
+      const centerY=modelData?(modelData.bounds.min_y+modelData.bounds.max_y)/2:0;
+      const dx=x-centerX,dy=y-centerY,ca=Math.cos(orbit.yaw),sa=Math.sin(orbit.yaw);
+      const rx=ca*dx-sa*dy,ry=sa*dx+ca*dy,cp=Math.cos(orbit.pitch),sp=Math.sin(orbit.pitch);
+      return {x:width/2+orbit.panX+rx*scale,y:height*.57+orbit.panY+(-z*cp+ry*sp)*scale,depth:ry*cp+z*sp};
+    }
+    function drawModel(){
+      const {ctx,width,height}=resize(modelCanvas);ctx.clearRect(0,0,width,height);ctx.fillStyle='#15241f';ctx.fillRect(0,0,width,height);
+      if(!modelData||!modelData.segments||!modelData.segments.length){ctx.fillStyle='#d1ddd2';ctx.font='14px sans-serif';ctx.textAlign='center';ctx.fillText('开始 SLAM 并等待地图后显示三维预览',width/2,height/2);return;}
+      const b=modelData.bounds,h=modelData.wall_height||2.5;
+      const scale=Math.min(width*.72/Math.max(b.width,1),height*.72/Math.max(b.height,h,1))*orbit.zoom;
+      const corners=[[b.min_x,b.min_y,0],[b.max_x,b.min_y,0],[b.max_x,b.max_y,0],[b.min_x,b.max_y,0]].map(p=>project(...p,width,height,scale));
+      ctx.beginPath();corners.forEach((p,i)=>ctx[i?'lineTo':'moveTo'](p.x,p.y));ctx.closePath();ctx.fillStyle='#24372f';ctx.fill();ctx.strokeStyle='#50695b';ctx.stroke();
+      const faces=[];
+      for(const s of modelData.segments){
+        const x0=s.x-s.width/2,x1=s.x+s.width/2,y0=s.y-s.depth/2,y1=s.y+s.depth/2,z=s.height;
+        const v=[[x0,y0,0],[x1,y0,0],[x1,y1,0],[x0,y1,0],[x0,y0,z],[x1,y0,z],[x1,y1,z],[x0,y1,z]];
+        const p=v.map(q=>project(...q,width,height,scale));
+        for(const [ids,color] of [
+          [[4,5,6,7],'#91aa86'],[[0,1,5,4],'#617b68'],[[1,2,6,5],'#79927b'],[[2,3,7,6],'#536d5d'],[[3,0,4,7],'#6a846f']
+        ]){const poly=ids.map(i=>p[i]),depth=poly.reduce((n,q)=>n+q.depth,0)/poly.length;faces.push({poly,depth,color});}
+      }
+      faces.sort((a,b)=>a.depth-b.depth);
+      for(const face of faces){ctx.beginPath();face.poly.forEach((p,i)=>ctx[i?'lineTo':'moveTo'](p.x,p.y));ctx.closePath();ctx.fillStyle=face.color;ctx.fill();ctx.strokeStyle='#24382d';ctx.lineWidth=.45;ctx.stroke();}
+      for(const point of cloudVoxels.values()){
+        const p=project(point[0],point[1],point[2],width,height,scale);
+        if(p.x<0||p.x>width||p.y<0||p.y>height)continue;
+        ctx.fillStyle=`rgb(${point[3]} ${point[4]} ${point[5]})`;ctx.fillRect(p.x-1.5,p.y-1.5,3,3);
+      }
+      ctx.fillStyle='#d2e0d4';ctx.font='12px sans-serif';ctx.textAlign='left';ctx.fillText(`${modelData.wall_count} 个挤出障碍段 · ${modelData.model_resolution.toFixed(3)} m 网格`,12,20);
+    }
+    async function refreshModel(){
+      const wall_height=Number(by('wall-height').value),wall_thickness=Number(by('wall-thickness').value);
+      if(!Number.isFinite(wall_height)||!Number.isFinite(wall_thickness))throw new Error('墙高和墙厚需要是有效数字');
+      modelData=await api('model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({wall_height,wall_thickness})});
+      by('model-state').textContent=`${modelData.wall_count} 个障碍段`;
+      by('facts').innerHTML=`<span>地图：${modelData.bounds.width.toFixed(1)} × ${modelData.bounds.height.toFixed(1)} m</span><span>已知障碍：${modelData.occupied_cells.toLocaleString()}</span><span>导出墙段：${modelData.wall_count}</span>`;
+      drawModel();
+    }
+    async function refreshMap(){
+      try{
+        mapData=await api('map');
+        const modeLabel=mapData.mode==='mapping'?'SLAM 建图':mapData.mode==='localize'?'已载入地图':mapData.mode;
+        by('map-meta').textContent=`${mapData.width} × ${mapData.height} 格 · ${Number(mapData.resolution).toFixed(3)} m/格 · ${modeLabel}`;
+        await refreshModel();status(mapData.mode==='mapping'?'SLAM 地图已更新。车辆需要通过现有人工方式移动采集。':'已读取当前 SLAM 地图。','good');
+      }catch(error){modelData=null;drawModel();by('map-meta').textContent='等待地图';by('model-state').textContent='等待地图';status(error.message,'warn');}
+    }
+    async function pollScan(){
+      try{
+        scanData=await api('scan');
+        by('scan-state').textContent=scanData.scan_age==null?'无扫描':`${scanData.ranges.length} 束 · ${(scanData.scan_age*1000).toFixed(0)} ms`;
+        drawScan();
+      }catch(error){by('scan-state').textContent='雷达离线';scanData=null;drawScan();}
+    }
+    async function pollCloud(){
+      if(!mappingActive&&mapData?.mode!=='mapping')return;
+      try{
+        const frame=await api('cloud');
+        if(frame.stamp===lastCloudStamp)return;
+        lastCloudStamp=frame.stamp;
+        for(const point of frame.points){
+          const key=`${Math.floor(point[0]/cloudVoxelSize)},${Math.floor(point[1]/cloudVoxelSize)},${Math.floor(point[2]/cloudVoxelSize)}`;
+          if(!cloudVoxels.has(key)&&cloudVoxels.size<maxCloudVoxels)cloudVoxels.set(key,point);
+        }
+        by('cloud-state').textContent=`RGB-D ${cloudVoxels.size.toLocaleString()} 点`;
+        drawModel();
+      }catch(error){by('cloud-state').textContent='等待 map TF';}
+    }
+    async function postAction(path,label){
+      if(busy)return;busy=true;by('start').disabled=by('stop').disabled=true;
+      try{await api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});mappingActive=path==='start';if(mappingActive){cloudVoxels.clear();lastCloudStamp=null;by('cloud-state').textContent='等待 RGB-D';}status(label,'good');setTimeout(refreshMap,1200);}
+      catch(error){status(error.message,'bad');}
+      finally{busy=false;by('start').disabled=by('stop').disabled=false;}
+    }
+    by('start').addEventListener('click',()=>postAction('start','SLAM 已启动；移动小车采集环境后刷新地图。'));
+    by('stop').addEventListener('click',()=>postAction('stop','SLAM 已停止。结束采集前请先导出当前场景。'));
+    by('refresh').addEventListener('click',refreshMap);
+    by('export').addEventListener('click',async()=>{
+      try{
+        const response=await fetch('/lab/export',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({wall_height:Number(by('wall-height').value),wall_thickness:Number(by('wall-thickness').value),cloud:Array.from(cloudVoxels.values())})});
+        if(!response.ok){const value=await response.json();throw new Error(value.error||'导出失败');}
+        const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='lab_environment.xml';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        status(`MuJoCo 环境已导出（${response.headers.get('X-Lab-Wall-Count')||'—'} 个碰撞障碍段、${response.headers.get('X-Lab-Cloud-Count')||'0'} 个彩色深度点）。`,'good');
+      }catch(error){status(error.message,'bad');}
+    });
+    for(const input of [by('wall-height'),by('wall-thickness')])input.addEventListener('change',()=>refreshModel().catch(error=>status(error.message,'bad')));
+    const resizeObserver=new ResizeObserver(()=>{drawScan();drawModel();});resizeObserver.observe(scanCanvas);resizeObserver.observe(modelCanvas);
+    modelCanvas.addEventListener('pointerdown',event=>{modelCanvas.setPointerCapture(event.pointerId);orbit.drag={x:event.clientX,y:event.clientY};});
+    modelCanvas.addEventListener('pointermove',event=>{if(!orbit.drag)return;const dx=event.clientX-orbit.drag.x,dy=event.clientY-orbit.drag.y;orbit.drag={x:event.clientX,y:event.clientY};orbit.yaw+=dx*.009;orbit.pitch=Math.max(.18,Math.min(1.35,orbit.pitch+dy*.006));drawModel();});
+    modelCanvas.addEventListener('pointerup',()=>orbit.drag=null);modelCanvas.addEventListener('pointercancel',()=>orbit.drag=null);
+    modelCanvas.addEventListener('wheel',event=>{event.preventDefault();orbit.zoom=Math.max(.35,Math.min(4,orbit.zoom*Math.exp(-event.deltaY*.001)));drawModel();},{passive:false});
+    by('camera').addEventListener('load',()=>by('camera-state').textContent='实时画面');by('camera').addEventListener('error',()=>by('camera-state').textContent='视频离线');
+    refreshMap();pollScan();pollCloud();setInterval(pollScan,250);setInterval(pollCloud,1000);setInterval(()=>{if(mappingActive||mapData)refreshMap();},3000);
+  </script>
+</body>
+</html>

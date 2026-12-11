@@ -23,6 +23,7 @@ flowchart LR
 | `src/follow_control.py` | 传感器数据结构、人物测距关联和共享控制计算 |
 | `src/edge_*.py` | YOLO ONNX 推理、两阶段轨迹关联和 OSNet Re-ID |
 | `src/follow_actuator.py`、`src/follow_sensors.py` | 旧发布布局的兼容入口，转发到 ROS 节点实现 |
+| `src/follow_bridges/lab_geometry.py`、`src/lab_mjcf.py` | RGB-D 点投影、SLAM 占据格挤出与 MuJoCo MJCF 环境导出 |
 | `ros2_ws/src/follow_bridges/` | ROS 相机/雷达读取、速度下发、指令看门狗、电压保护和 HTTP 兼容接口 |
 | `ros2_ws/src/follow_bringup/` | 组合 launch、话题名和 HTTP 端口参数 |
 | `src/follow_settings.py` | 配置加载及范围校验 |
@@ -48,6 +49,7 @@ flowchart LR
 | `config/calibration.json` | `calibration.json` |
 | `config/botsort_reid.yaml` | `botsort_reid.yaml` |
 | `web/templates/follow.html` | `templates/follow.html` |
+| `web/templates/lab_mapper.html` | `templates/lab_mapper.html` |
 | `models/osnet_*`、相关许可证 | `models/` 中对应文件 |
 | 选定的 `ops/` 文件 | `ops/` 中对应文件 |
 

@@ -28,7 +28,7 @@ from follow_control import (ARRIVAL_DISTANCE_M, AUTO_MAX_FORWARD_MPS, FRAME_TIME
 
 app = Flask(__name__, template_folder=str(TEMPLATES_DIR))
 app.config["TRUSTED_HOSTS"] = ["127.0.0.1", "localhost"]
-app.config["MAX_CONTENT_LENGTH"] = 4096
+app.config["MAX_CONTENT_LENGTH"] = 512 * 1024
 logging.getLogger("werkzeug").setLevel(logging.ERROR)
 EDGE_MODEL = os.environ.get('WHEELTEC_EDGE_MODEL')
 VIEW_ONLY = os.environ.get('WHEELTEC_VIEW_ONLY') == '1'
@@ -114,6 +114,9 @@ def check_local_request():
     origin = request.headers.get('Origin')
     if origin and origin != f'http://{request.host}':
         return {'error': '请求来源无效'}, 403
+    body_limit = 512 * 1024 if request.path == '/lab/export' and request.method == 'POST' else 4096
+    if request.content_length is not None and request.content_length > body_limit:
+        return {'error': '请求体过大'}, 413
 
 
 @app.after_request
@@ -952,6 +955,69 @@ def room_maps(operation):
         return {},404
     except (OSError,ValueError,RuntimeError) as exc:
         return {'error':str(exc)},409
+
+
+def lab_sensor_data(path):
+    if path not in ('/scan', '/mapping_cloud'):
+        raise ValueError('未知传感器数据')
+    connection = HTTPConnection('127.0.0.1', 18767, timeout=0.8)
+    try:
+        connection.request('GET', path)
+        response = connection.getresponse()
+        data = json.loads(response.read(256_000))
+        if response.status != 200:
+            raise RuntimeError(data.get('error', '传感器桥暂不可用'))
+        return data
+    finally:
+        connection.close()
+
+
+@app.get('/lab')
+def lab_page():
+    return render_template('lab_mapper.html') if EDGE_MODEL else ('', 404)
+
+
+@app.route('/lab/<operation>', methods=['GET', 'POST'])
+def lab_api(operation):
+    if not EDGE_MODEL:
+        return {'error': '仅车端提供实验室采集'}, 404
+    if request.method == 'GET':
+        try:
+            if operation == 'scan':
+                return lab_sensor_data('/scan')
+            if operation == 'cloud':
+                return lab_sensor_data('/mapping_cloud')
+            if operation == 'map':
+                return room_bridge('map')
+            if operation == 'model':
+                return room_bridge('model')
+            return {}, 404
+        except (OSError, HTTPException, ValueError, RuntimeError, TypeError) as exc:
+            return {'error': str(exc)}, 409
+
+    if VIEW_ONLY:
+        return {'error': '当前控制台为只读模式'}, 409
+    data = request.get_json(silent=True) or {}
+    try:
+        if operation in ('start', 'stop'):
+            with motion_lock:
+                with lock:
+                    if session.armed or passage.id or shutting_down:
+                        return {'error': '请先停止当前任务'}, 409
+                return room_bridge('mapping' if operation == 'start' else 'idle', {}, 15)
+        if operation == 'model':
+            return room_bridge('model', data, 15)
+        if operation == 'export':
+            result = room_bridge('export', data, 20)
+            return Response(
+                result['xml'], mimetype='application/xml',
+                headers={'Content-Disposition': 'attachment; filename="lab_environment.xml"',
+                         'X-Lab-Wall-Count': str(result.get('wall_count', 0)),
+                         'X-Lab-Cloud-Count': str(result.get('cloud_count', 0))},
+            )
+        return {}, 404
+    except (OSError, HTTPException, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        return {'error': str(exc)}, 409
 
 
 @app.get('/video')

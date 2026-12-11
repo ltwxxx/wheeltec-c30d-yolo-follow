@@ -24,6 +24,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from tf2_ros import Buffer, TransformListener, TransformException
+from lab_mjcf import export_mjcf, model_from_grid
 from room_grid import RoomGrid
 
 ROOT = Path('/home/wheeltec/ros2_shared_dir/wheeltec-search')
@@ -322,6 +323,19 @@ class RoomNode(Node):
             ):
                 raise ValueError('目标位置无效')
             return self.plan(xy)
+        if path in ('/model', '/export'):
+            with self.lock:
+                grid = self.grid
+            if grid is None:
+                raise ValueError('等待 SLAM 地图；请先开始建图或载入已存地图')
+            options = data or {}
+            if not isinstance(options, dict):
+                raise ValueError('场景参数无效')
+            height = options.get('wall_height', 2.5)
+            thickness = options.get('wall_thickness', 0.08)
+            if path == '/model':
+                return model_from_grid(grid.cells, grid.res, grid.origin, height, thickness)
+            return export_mjcf(grid.cells, grid.res, grid.origin, height, thickness, options.get('cloud'))
         with self.lock:
             if path == '/state':
                 return dict(
@@ -393,7 +407,8 @@ def main():
 
         def do_POST(self):
             length = int(self.headers.get('Content-Length', 0))
-            if not 0 < length <= 32768:
+            body_limit = 512 * 1024 if self.path == '/export' else 32768
+            if not 0 < length <= body_limit:
                 return self.send_error(400)
             try:
                 data = json.loads(self.rfile.read(length))
@@ -403,7 +418,9 @@ def main():
 
         def reply(self, data):
             try:
-                if (data is None) != (self.path in ('/state', '/map')):
+                if data is None and self.path not in ('/state', '/map', '/model'):
+                    raise ValueError('无效方法')
+                if data is not None and self.path in ('/state', '/map'):
                     raise ValueError('无效方法')
                 result = node.dispatch(self.path, data)
                 code = 200

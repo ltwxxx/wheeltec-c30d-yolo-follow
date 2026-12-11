@@ -1,8 +1,10 @@
 """TF helpers run without ROS while preserving ROS message shape."""
 import sys
+import time
 import types
 import numpy as np
 import pytest
+from follow_bridges.lab_geometry import project_depth_cloud
 
 
 class Header:
@@ -151,3 +153,60 @@ def test_invalid_inverse_transform_does_not_hide_other_paths(sensors):
         transform('intermediate', 'camera_frame', 2.)]))
     result = bridge.transform_between('base_link', 'camera_frame')
     assert np.allclose(translation(result), (3., 0., 0.))
+
+
+def test_scan_status_returns_native_scan_geometry_without_nonfinite_json_values(sensors):
+    bridge = sensors.Sensors()
+    message = types.SimpleNamespace(
+        header=types.SimpleNamespace(
+            frame_id='laser',
+            stamp=types.SimpleNamespace(sec=12, nanosec=34),
+        ),
+        angle_min=-1.0,
+        angle_increment=0.5,
+        range_min=0.15,
+        range_max=12.0,
+        ranges=[1.0, float('inf'), float('nan')],
+    )
+    bridge.scan = (time.monotonic(), 1.0, message)
+
+    result = bridge.scan_status()
+
+    assert result['stamp'] == 12_000_000_034
+    assert result['frame_id'] == 'laser'
+    assert result['angle_min'] == -1.0
+    assert result['angle_increment'] == 0.5
+    assert result['ranges'] == [1.0, None, None]
+
+
+def test_depth_samples_are_projected_into_map_frame_with_rgb():
+    depth = np.array([[1000, 0], [2000, 1000]], dtype=np.uint16)
+    rgb = np.array([
+        [[255, 0, 0], [0, 255, 0]],
+        [[0, 0, 255], [20, 40, 60]],
+    ], dtype=np.uint8)
+
+    points = project_depth_cloud(
+        depth, rgb, 1, 1, 0, 0, np.eye(3), np.array([1, 2, 3]), stride=1)
+
+    assert np.allclose(points[:, :3], [[1, 2, 4], [1, 4, 5], [2, 3, 4]])
+    assert np.array_equal(points[:, 3:], [[255, 0, 0], [0, 0, 255], [20, 40, 60]])
+
+
+def test_dynamic_transform_freshness_can_be_enforced_for_mapping(sensors):
+    bridge = sensors.Sensors()
+    value = transform('map', 'odom', 1.0, 2.0)
+    bridge.on_transform(types.SimpleNamespace(transforms=[value]))
+    bridge.transform_received[('map', 'odom')] = time.monotonic() - 2.0
+
+    assert bridge.transform_between('map', 'odom', max_age_s=1.0) is None
+
+
+def test_mapping_transform_rejects_a_pose_from_a_different_sensor_time(sensors):
+    bridge = sensors.Sensors()
+    value = transform('map', 'odom', 1.0, 2.0)
+    value.header.stamp.sec = 10
+    bridge.on_transform(types.SimpleNamespace(transforms=[value]))
+
+    assert bridge.transform_between(
+        'map', 'odom', sample_stamp_ns=12_000_000_000, max_stamp_gap_s=0.1) is None

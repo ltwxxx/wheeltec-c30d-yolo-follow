@@ -13,6 +13,13 @@ from runtime_paths import RESOURCE_ROOT, TEMPLATES_DIR, config_path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def test_ros_sensor_bridge_copies_stay_in_sync():
+    for name in ('follow_sensors.py', 'lab_geometry.py'):
+        source = ROOT / 'src/follow_bridges' / name
+        active = ROOT / 'ros2_ws/src/follow_bridges/follow_bridges' / name
+        assert source.read_bytes() == active.read_bytes()
+
+
 def test_checkout_resources_and_model_checksum():
     assert RESOURCE_ROOT == ROOT
     assert config_path('follow_settings.json').is_file()
@@ -40,6 +47,9 @@ def test_release_checksums_and_standalone_runtime(tmp_path):
             target = runtime / member.name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.extractfile(member).read())
+    assert (runtime / 'lab_mjcf.py').is_file()
+    assert (runtime / 'templates/lab_mapper.html').is_file()
+    assert (runtime / 'follow_bridges/lab_geometry.py').is_file()
     for line in (runtime / 'SHA256SUMS').read_text().splitlines():
         digest, name = line.split('  ', 1)
         assert hashlib.sha256((runtime / name).read_bytes()).hexdigest() == digest
@@ -64,6 +74,9 @@ assert (root / SETTINGS.reid_model).is_file()
 response = app.test_client().get('/')
 assert response.status_code == 200
 assert 'html' in response.get_data(as_text=True).lower()
+lab = app.test_client().get('/lab')
+assert lab.status_code == 200
+assert 'MuJoCo MJCF' in lab.get_data(as_text=True)
 print('standalone runtime resources loaded')
 '''
     env = dict(os.environ)

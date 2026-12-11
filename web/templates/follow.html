@@ -59,6 +59,7 @@
     .heading-row { justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
     h1 { font-size: clamp(28px, 3vw, 41px); line-height: 1.14; letter-spacing: -.045em; font-weight: 780; }
     .signals { flex-wrap: wrap; gap: 8px 18px; }
+    .signals a { color: var(--teal); text-decoration: none; font-weight: 650; }
     .dashboard { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(335px, 1fr); gap: 18px; align-items: start; }
     .column { display: grid; min-width: 0; gap: 18px; }
     .card { min-width: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); overflow: hidden; }
@@ -197,6 +198,7 @@
     <div class="heading-row">
       <h1>小车控制台</h1>
       <div class="signals" aria-label="传感器与底盘状态">
+        {% if edge %}<a class="signal" href="/lab">实验室空间采集</a>{% endif %}
         <span class="signal" id="video-state">相机等待中</span><span class="signal" id="depth-state">雷达等待中</span><span class="signal" id="control-state">底盘等待中</span>
       </div>
     </div>

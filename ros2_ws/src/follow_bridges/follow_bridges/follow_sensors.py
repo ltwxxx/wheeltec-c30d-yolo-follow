@@ -22,6 +22,7 @@ from tf2_msgs.msg import TFMessage
 
 from .follow_settings import VERSION
 from .lidar_geometry import sector_clearances, summarize_points
+from .lab_geometry import project_depth_cloud
 
 
 SCAN_FRAME_WINDOW_S = 0.20
@@ -148,6 +149,7 @@ class Sensors(Node):
         self.scan = None
         self.navigation = None
         self.transforms = {}
+        self.transform_received = {}
         self.create_subscription(TFMessage, TRANSFORM_TOPIC, self.on_transform, 10)
         self.create_subscription(TFMessage, "/tf_static", self.on_transform_static, 10)
         for kind, topic, callback in (
@@ -189,19 +191,25 @@ class Sensors(Node):
             self.navigation = navigation
 
     def on_transform(self, message):
+        received = time.monotonic()
         with self.lock:
             for transform in message.transforms:
-                self.transforms[(transform.header.frame_id, transform.child_frame_id)] = (
+                key = (transform.header.frame_id, transform.child_frame_id)
+                self.transforms[key] = (
                     transform.header.stamp.sec * 10**9 + transform.header.stamp.nanosec,
                     transform.transform)
+                self.transform_received[key] = received
 
     def on_transform_static(self, message):
         with self.lock:
             for transform in message.transforms:
-                self.transforms[(transform.header.frame_id, transform.child_frame_id)] = (
+                key = (transform.header.frame_id, transform.child_frame_id)
+                self.transforms[key] = (
                     None, transform.transform)
+                self.transform_received[key] = None
 
-    def transform_between(self, parent, child):
+    def transform_between(self, parent, child, max_age_s=None, sample_stamp_ns=None,
+                          max_stamp_gap_s=0.2):
         if parent == child:
             return types.SimpleNamespace(
                 translation=types.SimpleNamespace(x=0., y=0., z=0.),
@@ -209,6 +217,19 @@ class Sensors(Node):
             )
         with self.lock:
             edges = dict(self.transforms)
+            received = dict(self.transform_received)
+        if max_age_s is not None:
+            now = time.monotonic()
+            edges = {
+                key: record for key, record in edges.items()
+                if received.get(key) is None or now - received.get(key, now) <= max_age_s
+            }
+        if sample_stamp_ns is not None:
+            max_gap_ns = max_stamp_gap_s * 1e9
+            edges = {
+                key: record for key, record in edges.items()
+                if record[0] is None or abs(record[0] - sample_stamp_ns) <= max_gap_ns
+            }
         if (parent, child) in edges:
             result = edges[(parent, child)][1]
             try:
@@ -226,7 +247,8 @@ class Sensors(Node):
         visited = {parent}
         while queue:
             frame, transform = queue.popleft()
-            for (edge_parent, edge_child), (_, edge_transform) in edges.items():
+            for (edge_parent, edge_child), record in edges.items():
+                edge_transform = record[1]
                 reverse = edge_child == frame
                 next_frame = edge_parent if reverse else edge_child
                 if not reverse and edge_parent != frame or next_frame in visited:
@@ -249,8 +271,69 @@ class Sensors(Node):
             scan = self.scan
         if scan is None:
             return {"scan_age": None, "closest": None}
-        at, closest, _ = scan
-        return {"scan_age": time.monotonic() - at, "closest": closest}
+        at, closest, message = scan
+        return {
+            "scan_age": time.monotonic() - at,
+            "closest": closest,
+            "stamp": stamp_ns(message),
+            "frame_id": message.header.frame_id,
+            "angle_min": float(message.angle_min),
+            "angle_increment": float(message.angle_increment),
+            "range_min": float(message.range_min),
+            "range_max": float(message.range_max),
+            "ranges": [float(value) if math.isfinite(value) else None for value in message.ranges],
+        }
+
+    def mapping_cloud(self):
+        with self.lock:
+            colors, depths = list(self.colors), list(self.depths)
+            info = self.camera_info
+        now = time.monotonic()
+        color_at, color, depth_at, depth, gap = aligned_pair(colors, depths, now)
+        if (info is None or info.header.frame_id != color.header.frame_id
+                or (info.width, info.height) != (color.width, color.height)
+                or not all(math.isfinite(info.k[index]) for index in (0, 2, 4, 5))
+                or info.k[0] <= 0 or info.k[4] <= 0):
+            raise ValueError("缺少有效的彩色相机内参")
+        if color.encoding != "rgb8" or depth.encoding != "16UC1":
+            raise ValueError("RGB-D 图像格式不支持")
+        camera_to_map = self.transform_between(
+            "map", color.header.frame_id, max_age_s=0.5, sample_stamp_ns=stamp_ns(color),
+        )
+        if camera_to_map is None:
+            raise ValueError("等待 SLAM 提供 map 到相机的 TF 位姿")
+
+        rgb = np.ndarray((color.height, color.width, 3), dtype=np.uint8,
+                         buffer=color.data, strides=(color.step, 3, 1))
+        depth_mm = np.ndarray(
+            (depth.height, depth.width),
+            dtype=">u2" if depth.is_bigendian else "<u2",
+            buffer=depth.data,
+            strides=(depth.step, 2),
+        )
+        stride = max(4, math.ceil(math.sqrt(color.width * color.height / 1800)))
+        points = project_depth_cloud(
+            depth_mm, rgb, info.k[0], info.k[4], info.k[2], info.k[5],
+            rotation_matrix(camera_to_map.rotation),
+            np.array([camera_to_map.translation.x, camera_to_map.translation.y, camera_to_map.translation.z]),
+            stride=stride,
+        )
+        if not len(points):
+            raise ValueError("当前深度帧没有有效采样点")
+        return {
+            "stamp": stamp_ns(color),
+            "frame_id": "map",
+            "source_frame": color.header.frame_id,
+            "point_count": len(points),
+            "stride": stride,
+            "depth_gap_ms": round(gap * 1000, 1),
+            "age": time.monotonic() - min(color_at, depth_at),
+            "points": [
+                [round(float(point[0]), 3), round(float(point[1]), 3), round(float(point[2]), 3),
+                 int(point[3]), int(point[4]), int(point[5])]
+                for point in points
+            ],
+        }
 
     def projected_lidar(self, scan, color_at, info):
         if scan is None or scan[1] is None or abs(scan[0] - color_at) > SCAN_FRAME_WINDOW_S:
@@ -349,7 +432,7 @@ def handler(sensors):
 
         def do_GET(self):
             requested_at = time.monotonic()
-            if self.path not in ("/frame", "/scan", "/health"):
+            if self.path not in ("/frame", "/scan", "/mapping_cloud", "/health"):
                 self.send_error(404)
                 return
             try:
@@ -359,6 +442,8 @@ def handler(sensors):
                                          allow_color_only=self.headers.get("X-Allow-Color-Only") == "1")
                 elif self.path == "/scan":
                     data = sensors.scan_status()
+                elif self.path == "/mapping_cloud":
+                    data = sensors.mapping_cloud()
                 else:
                     data = sensors.health()
                 status = 200
