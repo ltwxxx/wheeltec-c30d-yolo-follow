@@ -50,22 +50,33 @@ try:
     assert bridge.publisher.get_subscription_count() == 1, 'Unexpected topic subscribers'
     elapsed = []
     timer_calls.clear()
-    for trial in range(10):
+    modes = ('automatic', 'manual_forward', 'manual_reverse') * 4
+    manual_speeds, automatic_speeds, low_voltage_trials = [], [], 0
+    for trial, mode in enumerate(modes):
+        manual = mode != 'automatic'
+        low_voltage = manual and trial % 6 >= 3 and not bridge.health()['manual_limits']['low_voltage_protection']
         bridge.battery.samples.clear()
         bridge.battery.low_since = bridge.battery.recovery_since = None
-        bridge.battery.latched = False
-        bridge.on_battery_voltage(SimpleNamespace(data=11.4))
+        bridge.battery.latched = low_voltage
+        bridge.on_battery_voltage(SimpleNamespace(data=10.3 if low_voltage else 11.4))
         bridge.odometry = (time.monotonic(), 0., 0.)
         messages.clear()
-        reverse = trial % 2 == 1
-        arm_id = bridge.arm(manual=True) if reverse else bridge.arm()
-        limits = bridge.health()['manual_limits']
-        forward, turn = (-limits['linear_mps'], -limits['turn_rad_s']) if reverse else (.07, .1)
+        arm_id = bridge.arm(manual=manual)
+        health = bridge.health()
+        limits = health['manual_limits']
+        direction = -1 if mode == 'manual_reverse' else 1
+        forward = direction * limits['linear_mps'] if manual else health['available_forward_mps']
+        requested = forward if manual else health['max_forward_mps']
+        turn = direction * limits['turn_rad_s'] if manual else .1
+        if low_voltage:
+            assert health['battery']['latched'] and health['available_forward_mps'] == 0. and forward != 0.
+            low_voltage_trials += 1
         started = time.monotonic()
-        bridge.accept({'active': True, 'plan_at': started, 'arm_id': arm_id, 'forward_mps': forward, 'turn_rad_s': turn})
+        bridge.accept({'active': True, 'plan_at': started, 'arm_id': arm_id, 'forward_mps': requested, 'turn_rad_s': turn})
         spin_for(.42)
         moving = [sample for sample in messages if sample[1:] == (forward, turn)]
         assert moving, 'Test topic did not observe the signed drive command'
+        (manual_speeds if manual else automatic_speeds).append(moving[0][1])
         zeros = [at for at, v, w in messages if at > moving[-1][0] and v == 0 and w == 0]
         assert zeros and not bridge.active
         assert bridge.stop_reason == '指令看门狗超时'
@@ -73,7 +84,9 @@ try:
         spin_for(.013 * (trial % 3))
     jitter = max(abs((b - a) * 1000 - 50.) for a, b in zip(timer_calls, timer_calls[1:]))
     result = {'scope': 'ROS loop timing on isolated /codex_validation/cmd_vel; no chassis motion',
-              'watchdog_s': COMMAND_TIMEOUT_S, 'trials': len(elapsed), 'manual_reverse_trials': len(elapsed)//2,
+              'watchdog_s': COMMAND_TIMEOUT_S, 'trials': len(elapsed), 'manual_reverse_trials': modes.count('manual_reverse'),
+              'manual_speeds_mps': sorted(set(manual_speeds)), 'automatic_speeds_mps': sorted(set(automatic_speeds)),
+              'low_voltage_manual_trials': low_voltage_trials,
               'zero_observed_ms': elapsed,
               'actuator_sha256': hashlib.sha256(implementation.read_bytes()).hexdigest(),
               'timer_intervals': len(timer_calls) - 1, 'timer_period_ms': 50.,

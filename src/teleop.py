@@ -34,7 +34,7 @@ def drive_unavailable(frame, health, now, *, starting=False):
     battery = health.get('battery') or {}
     limits = drive_limits(health)
     if limits['linear_mps'] <= 0:
-        if not battery.get('latched'):
+        if not limits.get('low_voltage_protection', True) or not battery.get('latched'):
             return limits.get('reason') or '等待电池数据'
         if not (starting and battery.get('recoverable')):
             return battery.get('reason') or '低电压保护'

@@ -217,11 +217,17 @@ def test_battery_latch_recovery_and_data_gaps():
 
 def test_configuration_rejects_invalid_limits(tmp_path):
     for data in ({'max_speed_mps': .8}, {'battery_stop_s': 1}, {'camera_to_front_m': float('nan')},
-                 {'max_speed_mps': None}, {'geometry_verified': 'true'}):
+                 {'max_speed_mps': None}, {'geometry_verified': 'true'}, {'teleop_low_voltage_protection': 'false'}):
         path = tmp_path / 'cfg.json'
         path.write_text(json.dumps(data))
         with pytest.raises((ValueError, TypeError)):
             load_settings(path)
+
+
+def test_existing_config_keeps_manual_voltage_protection_by_default(tmp_path):
+    path = tmp_path / 'previous-settings.json'
+    path.write_text(json.dumps({'max_speed_mps': .25}))
+    assert load_settings(path).teleop_low_voltage_protection is True
 
 
 def test_front_offset_and_spatial_clusters():
@@ -334,8 +340,9 @@ def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, mon
     client = viewer.app.test_client()
     now = viewer.time.monotonic()
     odom = dict(age_s=.02, at=now, pose=[1., 2., 0.], forward_mps=0., turn_rad_s=0.)
-    limits = dict(linear_mps=.07, turn_rad_s=.25, reason='制动距离待标定')
-    health = dict(HEALTH, ok=True, bridge_time=now, active=False, odometry=odom, manual_limits=limits)
+    limits = dict(linear_mps=.25, turn_rad_s=.25, reason='', low_voltage_protection=False)
+    health = dict(HEALTH, ok=True, bridge_time=now, active=False, odometry=odom, manual_limits=limits,
+                  available_forward_mps=0., battery={'latched': True, 'recoverable': False, 'voltage': 10.3})
     calls = []
     def bridge(method, path, payload=None):
         calls.append((path, payload))
@@ -369,7 +376,7 @@ def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, mon
     assert client.post('/teleop/input', json=command).status_code == 200
     viewer.plan_tick(viewer.time.monotonic())
     viewer.send_latest_command()
-    assert calls[-1][1]['active'] and calls[-1][1]['forward_mps'] == -.07 and calls[-1][1]['turn_rad_s'] == .25
+    assert calls[-1][1]['active'] and calls[-1][1]['forward_mps'] == -.25 and calls[-1][1]['turn_rad_s'] == .25
     # A key release also invalidates a plan already waiting for dispatch.
     viewer.plan_tick(viewer.time.monotonic())
     assert client.post('/teleop/input', json=dict(command, seq=3, forward=0, turn=0)).status_code == 200

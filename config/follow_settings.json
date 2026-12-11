@@ -2,6 +2,7 @@
   "camera_to_front_m": 0.0244,
   "geometry_verified": true,
   "braking_verified": false,
+  "teleop_low_voltage_protection": false,
   "brake_deceleration_mps2": 0.30,
   "unlocked_cruise_mps": 0.25,
   "unlocked_clearance_m": 1.0,

@@ -27,6 +27,13 @@ STOP_BURST_S = 1.5
 BATTERY_SAMPLE_TIMEOUT_S = 5.0
 
 
+def forward_limit_mps(battery, *, manual):
+    if manual and not SETTINGS.teleop_low_voltage_protection:
+        return SETTINGS.max_speed_mps if battery["voltage"] is not None else 0.
+    ceiling = SETTINGS.max_speed_mps if manual else SETTINGS.forward_ceiling_mps
+    return min(ceiling, battery["limit_mps"])
+
+
 class Actuator(Node):
     def __init__(self):
         super().__init__("codex_follow_actuator")
@@ -97,15 +104,16 @@ class Actuator(Node):
         self.stop_reason = "人工停止或控制器暂停"
         self._publish(0.0, 0.0, now)
 
-    def _available_forward_mps(self, now):
-        return min(SETTINGS.forward_ceiling_mps, self.battery.status(now)["limit_mps"])
-
     def arm(self, *, manual=False):
         with self.lock:
             if self.active:
                 raise RuntimeError("请先停止当前跟随")
-            if not self.battery.arm(time.monotonic()):
-                raise RuntimeError(self.battery.status(time.monotonic())["reason"])
+            now = time.monotonic()
+            if not manual or SETTINGS.teleop_low_voltage_protection:
+                self.battery.arm(now)
+            battery = self.battery.status(now)
+            if forward_limit_mps(battery, manual=manual) <= 0:
+                raise RuntimeError(battery["reason"])
             self.arm_id = secrets.token_hex(16)
             self.manual = manual
             self.last_plan_at = 0.
@@ -143,12 +151,14 @@ class Actuator(Node):
             if (forward < 0 and not self.manual) or (self.manual and
                     (abs(forward) > SETTINGS.max_speed_mps or abs(turn) > SETTINGS.max_turn_rad_s)):
                 raise ValueError("速度超出当前模式的范围")
-            if self._available_forward_mps(now) <= 0:
-                raise RuntimeError(self.battery.status(now)["reason"])
+            battery = self.battery.status(now)
+            limit = forward_limit_mps(battery, manual=self.manual)
+            if limit <= 0:
+                raise RuntimeError(battery["reason"])
             if self.odometry is None or now - self.odometry[0] > 1.:
                 raise RuntimeError("等待新的底盘里程计")
             self.active = True
-            self.forward = math.copysign(min(abs(forward), self._available_forward_mps(now)), forward)
+            self.forward = math.copysign(min(abs(forward), limit), forward)
             self.turn = float(turn)
             self.last_plan_at = self.last_command = plan_at
 
@@ -156,14 +166,16 @@ class Actuator(Node):
         now = time.monotonic()
         with self.lock:
             odom_fresh = self.odometry is not None and now - self.odometry[0] <= 1.
-            permitted = self._available_forward_mps(now) > 0 and odom_fresh
+            battery = self.battery.status(now)
+            limit = forward_limit_mps(battery, manual=self.manual)
+            permitted = limit > 0 and odom_fresh
             if self.active and now - self.last_command <= COMMAND_TIMEOUT_S and permitted:
-                self.forward = math.copysign(min(abs(self.forward), self._available_forward_mps(now)), self.forward)
+                self.forward = math.copysign(min(abs(self.forward), limit), self.forward)
                 forward, turn = self.forward, self.turn
             else:
                 if self.active:
                     self.stop_reason = ("等待新的底盘里程计" if not odom_fresh else
-                                        "指令看门狗超时" if permitted else self.battery.status(now)["reason"])
+                                        "指令看门狗超时" if permitted else battery["reason"])
                     self.active = False
                     self.forward = 0.0
                     self.turn = 0.0
@@ -179,7 +191,6 @@ class Actuator(Node):
             active = self.active
             age = now - self.last_command if active else None
             battery = self.battery_sample
-            available_forward_mps = self._available_forward_mps(now)
             battery_status = self.battery.status(now)
             sent = dict(self.sent)
             odom = self.odometry
@@ -188,20 +199,20 @@ class Actuator(Node):
         voltage = round(battery[1], 2) if battery and now - battery[0] <= BATTERY_SAMPLE_TIMEOUT_S else None
         subscribers = self.publisher.get_subscription_count()
         ready = subscribers > 0 and odom is not None and now - odom[0] <= 1.
+        manual_forward = forward_limit_mps(battery_status, manual=True)
         limit_reason = ""
         if not ready:
             limit_reason = "等待底盘连接"
-        elif available_forward_mps == 0 or battery_status["limit_mps"] < SETTINGS.forward_ceiling_mps:
+        elif manual_forward < SETTINGS.max_speed_mps:
             limit_reason = battery_status["reason"]
-        elif SETTINGS.forward_ceiling_mps < SETTINGS.max_speed_mps:
-            limit_reason = "制动距离待标定"
-        manual_limits = {"linear_mps": available_forward_mps if ready else 0.,
-                         "turn_rad_s": SETTINGS.max_turn_rad_s if ready and available_forward_mps > 0 else 0.,
+        manual_limits = {"linear_mps": manual_forward if ready else 0.,
+                         "turn_rad_s": SETTINGS.max_turn_rad_s if ready and manual_forward > 0 else 0.,
+                         "low_voltage_protection": SETTINGS.teleop_low_voltage_protection,
                          "reason": limit_reason}
         return {"ok": ready, "manual_limits": manual_limits,
                 "subscribers": subscribers, "active": active, "command_age_s": age, "bridge_time": now,
                 "battery_voltage": voltage, "max_forward_mps": MAX_FORWARD_MPS,
-                "available_forward_mps": available_forward_mps,
+                "available_forward_mps": forward_limit_mps(battery_status, manual=False),
                 "max_turn_rad_s": MAX_TURN_RAD_S, "battery": battery_status,
                 "version": VERSION, "sent": sent, "stop_reason": reason,
                 "odometry": ({"age_s": now - odom[0], "at": odom[0], "pose": pose,

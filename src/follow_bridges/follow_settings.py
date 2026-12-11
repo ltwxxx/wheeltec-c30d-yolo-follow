@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from .runtime_paths import config_path
 
-VERSION = "2.3.2"
+VERSION = "2.3.3"
 TRIAL_BODY_CLEARANCE_M = 0.10
 
 
@@ -36,6 +36,7 @@ class Settings:
     max_turn_rad_s: float = 0.25
     obstacle_clear_s: float = 0.50
     target_grace_s: float = 0.50
+    teleop_low_voltage_protection: bool = True
     battery_slow_v: float = 10.8
     battery_stop_v: float = 10.5
     battery_stop_s: float = 3.0

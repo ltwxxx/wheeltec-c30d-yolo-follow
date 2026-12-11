@@ -21,7 +21,9 @@ def test_ros_sensor_bridge_copies_stay_in_sync():
 
 
 def test_checkout_resources_and_model_checksum():
+    from follow_bridges.runtime_paths import config_path as bridge_config_path
     assert RESOURCE_ROOT == ROOT
+    assert bridge_config_path('follow_settings.json') == config_path('follow_settings.json')
     assert config_path('follow_settings.json').is_file()
     assert config_path('botsort_reid.yaml').is_file()
     assert (TEMPLATES_DIR / 'follow.html').is_file()
@@ -76,6 +78,9 @@ root = Path(sys.argv[1])
 assert RESOURCE_ROOT == root
 assert config_path('follow_settings.json') == root / 'follow_settings.json'
 assert SETTINGS.camera_to_front_m == json.loads((root / 'follow_settings.json').read_text())['camera_to_front_m']
+from follow_bridges.follow_settings import SETTINGS as BRIDGE_SETTINGS
+assert SETTINGS.teleop_low_voltage_protection is BRIDGE_SETTINGS.teleop_low_voltage_protection is False
+assert SETTINGS.braking_verified is BRIDGE_SETTINGS.braking_verified is False
 assert (root / SETTINGS.reid_model).is_file()
 model = root / 'models/yolo26n-crumpled-paper'
 assert (model / 'best.onnx').is_file() and (model / 'model.json').is_file()

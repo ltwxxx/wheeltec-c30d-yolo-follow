@@ -105,7 +105,7 @@ def test_only_manual_lease_can_reverse_and_its_watchdog_remains_active(actuator)
             bridge.accept(dict(command, forward_mps=forward, turn_rad_s=turn))
     bridge.accept(command)
     bridge.tick()
-    assert bridge.publisher.messages[-1] == (-.07, .25)
+    assert bridge.publisher.messages[-1] == (-.25, .25)
     clock[0] += .3
     bridge.tick()
     assert bridge.publisher.messages[-1] == (0., 0.)
@@ -116,21 +116,26 @@ def test_only_manual_lease_can_reverse_and_its_watchdog_remains_active(actuator)
         bridge.accept(dict(command, arm_id=bridge.arm(), plan_at=clock[0]))
 
 
-@pytest.mark.parametrize('commissioned,voltage,limit,reason', [
-    (False, 11.4, .07, '制动距离待标定'),
-    (True, 11.4, .25, ''),
-    (True, 10.65, .10, '电池电压偏低'),
+@pytest.mark.parametrize('protected,commissioned,voltage,limit,auto_limit,reason', [
+    (False, False, 11.4, .25, .07, ''),
+    (False, False, 10.65, .25, .07, ''),
+    (False, True, 10.65, .25, .10, ''),
+    (True, False, 11.4, .25, .07, ''),
+    (True, False, 10.65, .10, .07, '电池电压偏低'),
 ])
-def test_manual_limits_match_signed_output_and_configured_steering(actuator, monkeypatch,
-                                                                    commissioned, voltage, limit, reason):
+def test_manual_limits_match_signed_output_and_configured_steering(
+        actuator, monkeypatch, protected, commissioned, voltage, limit, auto_limit, reason):
     import follow_bridges.follow_actuator as module
     bridge, clock = actuator
-    monkeypatch.setattr(module, 'SETTINGS', replace(module.SETTINGS, braking_verified=commissioned, max_turn_rad_s=.21))
+    monkeypatch.setattr(module, 'SETTINGS', replace(module.SETTINGS, braking_verified=commissioned,
+                                                    teleop_low_voltage_protection=protected, max_turn_rad_s=.21))
     clock[0] += 1.2
     bridge.odometry = (clock[0], 0., 0.)
     bridge.on_battery_voltage(types.SimpleNamespace(data=voltage))
     lease = bridge.arm(manual=True)
-    assert bridge.health()['manual_limits'] == dict(linear_mps=limit, turn_rad_s=.21, reason=reason)
+    assert bridge.health()['available_forward_mps'] == auto_limit
+    assert bridge.health()['manual_limits'] == dict(linear_mps=limit, turn_rad_s=.21, reason=reason,
+                                                    low_voltage_protection=protected)
     for direction in (1, -1):
         clock[0] += .01
         command = dict(active=True, arm_id=lease, plan_at=clock[0], forward_mps=direction*.25)
@@ -142,8 +147,54 @@ def test_manual_limits_match_signed_output_and_configured_steering(actuator, mon
     bridge.battery.latched = True
     bridge.tick()
     limits = bridge.health()['manual_limits']
-    assert limits['linear_mps'] == limits['turn_rad_s'] == 0. and limits['reason']
+    assert bridge.health()['available_forward_mps'] == 0.
+    if protected:
+        assert limits['linear_mps'] == limits['turn_rad_s'] == 0. and limits['reason']
+        assert bridge.publisher.messages[-1] == (0., 0.)
+    else:
+        assert limits['linear_mps'] == .25 and limits['reason'] == ''
+        assert bridge.publisher.messages[-1] == (-.25, -.21)
+    clock[0] += 6.
+    bridge.odometry = (clock[0], 0., 0.)
+    bridge.tick()
+    assert bridge.health()['manual_limits']['linear_mps'] == 0.
     assert bridge.publisher.messages[-1] == (0., 0.)
+    with pytest.raises(RuntimeError, match='电压数据'):
+        bridge.arm(manual=True)
+
+
+def test_low_voltage_manual_takeover_does_not_release_the_automatic_stop(actuator):
+    bridge, clock = actuator
+    for _ in range(50):
+        clock[0] += .1
+        bridge.on_battery_voltage(types.SimpleNamespace(data=10.3))
+    assert bridge.battery.latched
+    with pytest.raises(RuntimeError, match='低电压'):
+        bridge.arm()
+    lease = bridge.arm(manual=True)
+    assert bridge.battery.latched
+    bridge.odometry = (clock[0], 0., 0.)
+    command = dict(active=True, arm_id=lease, plan_at=clock[0], forward_mps=.25, turn_rad_s=.25)
+    bridge.accept(command)
+    bridge.tick()
+    assert bridge.publisher.messages[-1] == (.25, .25)
+    bridge.stop()
+    assert bridge.battery.latched and bridge.publisher.messages[-1] == (0., 0.)
+    with pytest.raises(RuntimeError, match='低电压'):
+        bridge.arm()
+    for _ in range(65):
+        clock[0] += .1
+        bridge.on_battery_voltage(types.SimpleNamespace(data=11.4))
+    bridge.arm(manual=True)
+    assert bridge.battery.latched and bridge.health()['available_forward_mps'] == 0.
+    bridge.stop()
+    normal = bridge.arm()
+    bridge.odometry = (clock[0], 0., 0.)
+    with pytest.raises(RuntimeError, match='指令已失效'):
+        bridge.accept(dict(command, plan_at=clock[0]))
+    bridge.accept(dict(command, plan_at=clock[0], arm_id=normal, mode='teleop'))
+    bridge.tick()
+    assert bridge.publisher.messages[-1] == (.07, .25)
 
 
 def test_arm_and_stop_accept_empty_http_bodies(actuator):

@@ -12,15 +12,15 @@ def resource_root():
     override = os.environ.get("WHEELTEC_FOLLOW_RESOURCE_ROOT")
     if override:
         return Path(override)
+    package_root = Path(__file__).resolve().parent.parent
+    if (package_root / "follow_settings.json").is_file():
+        return package_root
     try:
         return Path(get_package_share_directory("follow_bridges")) / "resources"
     except Exception:
-        module_dir = Path(__file__).resolve().parent
-        if module_dir.name == "follow_bridges" and ((module_dir.parent / "pyproject.toml").is_file()
-                                                   or (module_dir.parent.parent / "pyproject.toml").is_file()):
-            return module_dir.parent.parent if (module_dir.parent / "pyproject.toml").is_file() else module_dir.parent
-        if (module_dir.parent / "follow_settings.json").is_file():
-            return module_dir.parent
+        for source_root in (package_root, package_root.parent):
+            if (source_root / "config" / "follow_settings.json").is_file():
+                return source_root
         raise RuntimeError("无法定位 follow_bridges 资源目录")
 
 
