@@ -20,6 +20,7 @@ bash -n ops/robot-follow-boot.sh
 curl -fsS http://127.0.0.1:18769/status | python3 -c '
 import json,sys
 state=json.load(sys.stdin)
+assert not (state.get("teleop") or {}).get("active"), "End manual drive before deploying"
 assert not (state.get("passage") or {}).get("session_id"), "Stop the multimodal session before deploying"
 d=state["follow"]
 assert not d["automatic"] and d["target"] is None and not d["unlocked"], "Follow is active; stop it before deploying"
@@ -80,6 +81,7 @@ cp -R follow_bridges "$runtime/"
 mkdir -p "$runtime/templates" "$runtime/models" "$runtime/ops"
 cp templates/follow.html "$runtime/templates/"
 cp templates/room.html "$runtime/templates/"
+cp templates/teleop.html "$runtime/templates/"
 cp models/osnet_x0_25.onnx models/osnet_x0_25.json models/OSNET-LICENSE "$runtime/models/"
 install -d "$runtime/models/yolo26n-crumpled-paper"
 install -m 0644 models/yolo26n-crumpled-paper/{best.onnx,model.json} "$runtime/models/yolo26n-crumpled-paper/"

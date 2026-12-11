@@ -16,6 +16,7 @@ from follow_session import FollowSession
 from multimodal import Passage, TRIAL_SECONDS, TRIAL_STARTUP_SECONDS, TRIAL_SPEED_MPS, trial_clearance_reason
 from object_search import ObjectSearch
 from search_patrol import NavClient, Patrol, bridge as room_bridge, load_grid
+from teleop import OdomTrail, Teleop, VIDEO_TIMEOUT, drive_unavailable
 from follow_settings import SETTINGS, VERSION
 from runtime_paths import RESOURCE_ROOT, TEMPLATES_DIR, config_path
 import threading
@@ -55,6 +56,7 @@ state = {'enabled': bool(EDGE_MODEL), 'status': '正在连接相机', 'frame': N
          'ids': [], 'generation': 0, 'detect_ms': None}
 session = FollowSession()
 passage = Passage()
+teleop = Teleop()
 search = ObjectSearch()
 nav_client = NavClient()
 patrol = None
@@ -154,7 +156,7 @@ def refresh_health():
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             with lock:
                 control_link.update(ready=False, error=f'底盘控制桥不可用：{exc}')
-        health_wake.wait(.06 if passage.execute else .5)
+        health_wake.wait(.06 if passage.execute or teleop.token or time.monotonic() < teleop.tail_until else .5)
         health_wake.clear()
 
 
@@ -168,7 +170,7 @@ def supervised_brake_step(mark, speed=TRIAL_SPEED_MPS):
             now = time.monotonic()
             if (not isinstance(mark, list) or len(mark) != 3 or mark[0] != BOOT_MARKER
                     or type(mark[1]) not in (int, float) or not now - 1 <= mark[1] <= now
-                    or mark[2] != start_generation or session.armed or passage.id or shutting_down):
+                    or mark[2] != start_generation or session.armed or passage.id or teleop.token or shutting_down):
                 raise ValueError('请从最新待机状态开始')
             reason = brake_trial_block(now, speed)
             if reason or now - passage.heartbeat > .24:
@@ -254,7 +256,12 @@ def plan_tick(now):
             if search.active(passage.id):
                 search.expire(now)
             # Single latest plan: network stalls cannot build a backlog of motion.
-            if passage.id:
+            if teleop.token or now < teleop.tail_until:
+                teleop.trail.observe(health_view(now).get('odometry'))
+            if teleop.token:
+                forward, turn = teleop.velocity(passage.frame, health_view(now), now)
+                frame_at = (passage.frame or {}).get('captured_at', 0.)
+            elif passage.id:
                 try:
                     health = health_view(now)
                     if passage.id == brake_trial_id:
@@ -308,7 +315,9 @@ def send_latest_command():
             if generation != start_generation:
                 return
             now = time.monotonic()
-            armed = session.armed or bool(passage.id and passage.execute)
+            if teleop.token and (forward, turn) != teleop.velocity(passage.frame, health_view(now), now):
+                forward = turn = 0.
+            armed = session.armed or bool(passage.id and passage.execute) or bool(teleop.token)
             if passage.id and not (patrol and search.active(passage.id)) and (passage.action == 'stop' or now >= passage.until):
                 forward = turn = 0.
             active = bool(armed and (forward or turn) and now - tick < .10
@@ -549,8 +558,8 @@ def detection():
     if not isinstance(data, dict) or type(data.get('enabled')) is not bool:
         return {'error': 'invalid request'}, 400
     with motion_lock, lock:
-        if passage.id:
-            return {'error': '请先停止多模态会话'}, 409
+        if passage.id or teleop.token:
+            return {'error': '请先停止当前控制任务'}, 409
         if follow['unlocked'] and not data['enabled']:
             return {'error': '请先点击停止不认主跟随'}, 409
         if state['enabled'] != data['enabled']:
@@ -583,6 +592,7 @@ def set_follow():
         if target is None:
             with lock:
                 start_generation += 1
+                teleop.stop(time.monotonic(), '人工停止')
                 passage.stop(time.monotonic(), '人工停止')
                 patrol_cancel()
                 search.begin(None, '')
@@ -614,8 +624,8 @@ def set_follow():
                     and snapshot[0] == BOOT_MARKER and snapshot[2] == start_generation
                     and type(snapshot[1]) in (int, float) and now - 2.5 <= snapshot[1] <= now):
                 return {'error': '页面状态已更新，请等待刷新后重试'}, 409
-            if session.armed or passage.id:
-                return {'error': '请先停止当前跟随'}, 409
+            if session.armed or passage.id or teleop.token:
+                return {'error': '请先停止当前任务'}, 409
             if not state['enabled'] or not health_view(now)['ready']:
                 return {'error': '请等待识别和底盘就绪'}, 503
             if target not in AUTO_TARGETS and target not in state['ids']:
@@ -661,6 +671,7 @@ def shutdown_host():
             if shutting_down:
                 return {'error': '关机已在进行中'}, 409
             shutting_down = True
+            teleop.stop(time.monotonic(), '准备关闭车载主机')
             passage.stop(time.monotonic(), '准备关闭车载主机')
             patrol_cancel()
             search.begin(None, '')
@@ -724,7 +735,8 @@ def healthz():
                 'detection_enabled': state['enabled'],
                 'inference_age_s': now - performance[-1][0] if performance else None,
                 'control_age_s': now - state.get('control_tick_at', 0),
-                'idle': not session.armed and not passage.id, 'session_id': passage.id or follow['session_id']}
+                'idle': not session.armed and not passage.id and not teleop.token,
+                'session_id': ('teleop' if teleop.token else passage.id or follow['session_id'])}
 
 
 @app.get('/status')
@@ -753,6 +765,7 @@ def status():
                        actuator={'sent': control_link.get('sent'), 'odometry': health_view(now).get('odometry')},
                        video=state['frame'] is not None, view_only=VIEW_ONLY,
                        backend='robot' if EDGE_MODEL else 'wsl', detect_ms=state['detect_ms'], version=VERSION,
+                       teleop={'active': bool(teleop.token), 'reason': teleop.reason},
                        passage=passage.status(now), passage_commissioned=PASSAGE_COMMISSIONED,
                        search=search.status() if search.active(passage.id) else None,
                        search_available=gpu_supports_search and now-passage.heartbeat <= 2,
@@ -787,7 +800,7 @@ def start_passage():
             if not (isinstance(mark, list) and len(mark) == 3 and mark[0] == BOOT_MARKER
                     and mark[2] == start_generation and type(mark[1]) in (float, int) and now-2.5 <= mark[1] <= now):
                 return {'error': '页面状态已更新'}, 409
-            if not EDGE_MODEL or VIEW_ONLY or shutting_down or session.armed or passage.id:
+            if not EDGE_MODEL or VIEW_ONLY or shutting_down or session.armed or passage.id or teleop.token:
                 return {'error': '请先停止已有会话'}, 409
             if finding and (not gpu_supports_search or (execute and (not SEARCH_COMMISSIONED or not state['enabled']))):
                 return {'error': '需要在线找物服务；巡搜另需人物识别和实车停车验收'}, 409
@@ -933,6 +946,133 @@ def refine_search():
         return search.status()
 
 
+def teleop_conflict():
+    if not EDGE_MODEL or VIEW_ONLY or shutting_down:
+        return '当前控制台仅可观看'
+    if session.armed or passage.id:
+        return '请先停止当前任务'
+    return ''
+
+
+@app.get('/teleop')
+def teleop_page():
+    return render_template('teleop.html') if EDGE_MODEL else ('', 404)
+
+
+@app.get('/teleop/frame.jpg')
+def teleop_frame():
+    with lock:
+        frame = passage.frame
+        if not frame or not frame.get('jpeg') or time.monotonic()-frame['captured_at'] > VIDEO_TIMEOUT:
+            return {'error': '等待车头画面'}, 503
+        identifier = frame['observation_id']
+        if request.args.get('after') == identifier:
+            return '', 204
+        teleop.offered_frame(frame)
+        jpeg = frame['jpeg']
+    return Response(base64.b64decode(jpeg), mimetype='image/jpeg', headers={'X-Frame-Id': identifier})
+
+
+@app.get('/teleop/state')
+def teleop_state():
+    with lock:
+        now = time.monotonic()
+        health = health_view(now)
+        reason = teleop_conflict() or drive_unavailable(passage.frame, health, now, starting=True)
+        return dict(active=bool(teleop.token), reason=teleop.reason, unavailable=reason,
+                    battery=health.get('battery'), odometry=health.get('odometry'),
+                    trail=teleop.trail.snapshot(request.args.get('track'), request.args.get('offset', 0, type=int)),
+                    start_status=[BOOT_MARKER, now, start_generation])
+
+
+@app.post('/teleop/start')
+def start_teleop():
+    global arm_id, start_generation
+    data = request.get_json(silent=True)
+    mark = data.get('start_status') if isinstance(data, dict) else None
+    with motion_lock:
+        with lock:
+            now = time.monotonic()
+            if not (isinstance(mark, list) and len(mark) == 3 and mark[0] == BOOT_MARKER
+                    and type(mark[1]) in (int, float) and now-2.5 <= mark[1] <= now and mark[2] == start_generation):
+                return {'error': '页面状态已更新，请重新接管'}, 409
+            reason = teleop_conflict()
+            if reason or teleop.token:
+                return {'error': reason or '已有页面接管遥控'}, 409
+        try:
+            health = actuator_request('GET', '/health')
+            received = time.monotonic()
+            view = dict(health, ready=bool(health.get('ok')))
+            with lock:
+                reason = drive_unavailable(passage.frame, view, received, starting=True)
+                if reason:
+                    return {'error': reason}, 409
+                odom = view['odometry']
+                if health.get('active') or abs(odom['forward_mps']) > .01 or abs(odom['turn_rad_s']) > .02:
+                    return {'error': '请先等底盘停稳'}, 409
+            lease = actuator_request('POST', '/arm', {'mode': 'teleop'})['arm_id']
+        except (OSError, HTTPException, KeyError, ValueError, RuntimeError) as exc:
+            return {'error': str(exc)}, 503
+        with lock:
+            if health['bridge_time'] >= control_link.get('bridge_time', 0):
+                control_link.update(view, health_at=received, error='')
+            arm_id = lease
+            start_generation += 1
+            teleop.trail.observe(odom)
+            token = teleop.start(time.monotonic())
+            health_wake.set()
+            return {'token': token}
+
+
+@app.post('/teleop/input')
+def teleop_input():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {'error': '遥控指令无效'}, 400
+    with motion_lock:
+        with lock:
+            moving = any(teleop.axes)
+            try:
+                teleop.input(data, time.monotonic())
+            except ValueError as exc:
+                return {'error': str(exc)}, 409
+            released = moving and not any(teleop.axes)
+        if released:
+            try:
+                actuator_request('POST', '/command', {'active': False})
+            except (OSError, HTTPException, ValueError, RuntimeError):
+                return {'error': '已松键，等待底盘停车确认'}, 503
+    return {'ok': True}
+
+
+@app.post('/teleop/end')
+def end_teleop():
+    global start_generation
+    data = request.get_json(silent=True)
+    with motion_lock:
+        with lock:
+            if not isinstance(data, dict) or not teleop.token or data.get('token') != teleop.token:
+                return {'error': '遥控权已失效'}, 409
+            teleop.stop(time.monotonic(), '已结束遥控')
+            start_generation += 1
+        try:
+            actuator_request('POST', '/stop', {})
+        except (OSError, HTTPException, ValueError, RuntimeError):
+            return {'error': '已结束遥控，等待底盘停车确认'}, 503
+    return {'ok': True}
+
+
+@app.post('/teleop/trail/reset')
+def reset_teleop_trail():
+    data = request.get_json(silent=True)
+    with lock:
+        if (not isinstance(data, dict) or data.get('track') != teleop.trail.id or teleop.token
+                or time.monotonic() < teleop.tail_until):
+            return {'error': '请结束遥控并等底盘停稳后新建轨迹'}, 409
+        teleop.trail = OdomTrail()
+    return {'ok': True}
+
+
 @app.get('/room')
 def room_page():
     return render_template('room.html') if EDGE_MODEL else ('',404)
@@ -948,9 +1088,14 @@ def room_maps(operation):
         if request.method=='POST' and operation in ('mapping','save','localize','initial','idle'):
             with motion_lock:
                 with lock:
-                    if session.armed or passage.id or shutting_down:
+                    if session.armed or passage.id or teleop.token or shutting_down:
                         return {'error':'请先停止当前任务'},409
-                return room_bridge(operation,request.get_json(silent=True) or {},15)
+                data = request.get_json(silent=True) or {}
+                if not isinstance(data, dict):
+                    return {'error': '地图请求无效'}, 400
+                if operation == 'mapping' and data.get('reuse') is True and room_bridge('state')['mode'] == 'mapping':
+                    return {'mode': 'mapping'}
+                return room_bridge(operation, data, 15)
         return {},404
     except (OSError,ValueError,RuntimeError) as exc:
         return {'error':str(exc)},409

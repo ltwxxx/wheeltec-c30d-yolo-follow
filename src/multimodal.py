@@ -19,7 +19,7 @@ def clearance_reason(action, sectors, *, trial=False):
     for side in ('front', 'left', 'right', 'rear'):
         sector = (sectors or {}).get(side) or {}
         distance = sector.get('clearance_m')
-        if sector.get('covered_bins') != 18 or distance is None or not math.isfinite(distance):
+        if sector.get('covered_bins') != 18 or type(distance) not in (int, float) or not math.isfinite(distance):
             return '雷达覆盖不足：' + side
         blocked = (distance <= TRIAL_BODY_CLEARANCE_M if trial
                    else distance < (.35 if side == direction else .10))

@@ -15,7 +15,7 @@ from rclpy.node import Node
 from std_msgs.msg import Float32
 
 from .battery_state import BatteryState
-from .follow_settings import SETTINGS, VERSION
+from .follow_settings import SETTINGS, TELEOP_FORWARD_MPS, TELEOP_REVERSE_MPS, TELEOP_TURN_RAD_S, VERSION
 
 
 LOW_FORWARD_MPS = 0.10
@@ -47,6 +47,7 @@ class Actuator(Node):
         self.odometry = None
         self.pose = None
         self.arm_id = None
+        self.manual = False
         self.last_plan_at = 0.0
         self.sent = {"forward_mps": 0.0, "turn_rad_s": 0.0, "at": 0.0}
         self.stop_reason = "启动待机"
@@ -85,6 +86,7 @@ class Actuator(Node):
     def stop(self):
         with self.lock:
             self.arm_id = None
+            self.manual = False
             self._zero(time.monotonic())
 
     def _zero(self, now):
@@ -98,13 +100,14 @@ class Actuator(Node):
     def _available_forward_mps(self, now):
         return min(SETTINGS.forward_ceiling_mps, self.battery.status(now)["limit_mps"])
 
-    def arm(self):
+    def arm(self, *, manual=False):
         with self.lock:
             if self.active:
                 raise RuntimeError("请先停止当前跟随")
             if not self.battery.arm(time.monotonic()):
                 raise RuntimeError(self.battery.status(time.monotonic())["reason"])
             self.arm_id = secrets.token_hex(16)
+            self.manual = manual
             self.last_plan_at = 0.
             return self.arm_id
 
@@ -124,7 +127,7 @@ class Actuator(Node):
         forward = payload.get("forward_mps")
         turn = payload.get("turn_rad_s")
         if (isinstance(forward, bool) or not isinstance(forward, (int, float))
-                or not math.isfinite(forward) or not 0.0 <= forward <= MAX_FORWARD_MPS
+                or not math.isfinite(forward) or not -TELEOP_REVERSE_MPS <= forward <= MAX_FORWARD_MPS
                 or isinstance(turn, bool) or not isinstance(turn, (int, float))
                 or not math.isfinite(turn) or abs(turn) > MAX_TURN_RAD_S):
             raise ValueError("velocity is outside the allowed range")
@@ -137,12 +140,15 @@ class Actuator(Node):
                     or type(plan_at) not in (int, float) or not math.isfinite(plan_at)
                     or not self.last_plan_at < plan_at <= now or now - plan_at >= COMMAND_TIMEOUT_S):
                 raise RuntimeError("运动指令已失效")
+            if (forward < 0 and not self.manual) or (self.manual and
+                    (forward > TELEOP_FORWARD_MPS or abs(turn) > TELEOP_TURN_RAD_S)):
+                raise ValueError("速度超出当前模式的范围")
             if self._available_forward_mps(now) <= 0:
                 raise RuntimeError(self.battery.status(now)["reason"])
             if self.odometry is None or now - self.odometry[0] > 1.:
                 raise RuntimeError("等待新的底盘里程计")
             self.active = True
-            self.forward = min(float(forward), self._available_forward_mps(now))
+            self.forward = math.copysign(min(abs(forward), self._available_forward_mps(now)), forward)
             self.turn = float(turn)
             self.last_plan_at = self.last_command = plan_at
 
@@ -152,7 +158,7 @@ class Actuator(Node):
             odom_fresh = self.odometry is not None and now - self.odometry[0] <= 1.
             permitted = self._available_forward_mps(now) > 0 and odom_fresh
             if self.active and now - self.last_command <= COMMAND_TIMEOUT_S and permitted:
-                self.forward = min(self.forward, self._available_forward_mps(now))
+                self.forward = math.copysign(min(abs(self.forward), self._available_forward_mps(now)), self.forward)
                 forward, turn = self.forward, self.turn
             else:
                 if self.active:
@@ -234,7 +240,11 @@ def handler(actuator):
                     actuator.stop()
                     response = {"ok": True}
                 elif self.path == "/arm":
-                    response = {"ok": True, "arm_id": actuator.arm()}
+                    mode = payload.get("mode", "normal")
+                    if mode not in ("normal", "teleop"):
+                        raise ValueError("未知的控制模式")
+                    lease = actuator.arm(manual=True) if mode == "teleop" else actuator.arm()
+                    response = {"ok": True, "arm_id": lease}
                 else:
                     self.reply({"error": "not found"}, 404)
                     return

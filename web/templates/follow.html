@@ -59,6 +59,7 @@
     .heading-row { justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
     h1 { font-size: clamp(28px, 3vw, 41px); line-height: 1.14; letter-spacing: -.045em; font-weight: 780; }
     .signals { flex-wrap: wrap; gap: 8px 18px; }
+    .signals a { color: var(--teal); font-weight: 650; text-underline-offset: 3px; }
     .dashboard { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(335px, 1fr); gap: 18px; align-items: start; }
     .column { display: grid; min-width: 0; gap: 18px; }
     .card { min-width: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); overflow: hidden; }
@@ -200,6 +201,7 @@
     <div class="heading-row">
       <h1>小车控制台</h1>
       <div class="signals" aria-label="传感器与底盘状态">
+        {% if edge %}<a href="/teleop">打开遥控驾驶 ↗</a>{% endif %}
         <span class="signal" id="video-state">相机等待中</span><span class="signal" id="depth-state">雷达等待中</span><span class="signal" id="control-state">底盘等待中</span>
       </div>
     </div>
@@ -543,16 +545,17 @@
       const meters = follow?.target === null && !follow?.unlocked ?
         pageState.distances_m[target.value] : follow?.distance_m;
       get('distance').textContent = formatted(meters, 2);
-      get('forward').textContent = formatted(passage?.session_id ? null : follow?.forward_mps, 3);
-      get('turn').textContent = formatted(passage?.session_id ? null : follow?.turn_rad_s, 3);
+      const manual = pageState?.teleop?.active;
+      get('forward').textContent = formatted(manual ? pageState.actuator?.sent?.forward_mps : passage?.session_id ? null : follow?.forward_mps, 3);
+      get('turn').textContent = formatted(manual ? pageState.actuator?.sent?.turn_rad_s : passage?.session_id ? null : follow?.turn_rad_s, 3);
       const labels = {idle:'待机', confirming:'确认目标', following:'跟随中', arrived:'到达距离',
         waiting_person:'等待人物', waiting_corridor:'等待通道', fault_paused:'故障暂停', manual_stop:'人工停止'};
-      const sessionName = pageState?.search ? (pageState.patrol ? '房间巡搜' : '静止找物') : passage?.session_id ? (passage.execute ? '多模态短程通行' : '多模态只观察') :
+      const sessionName = manual ? '遥控驾驶' : pageState?.search ? (pageState.patrol ? '房间巡搜' : '静止找物') : passage?.session_id ? (passage.execute ? '多模态短程通行' : '多模态只观察') :
         followActive(pageState) ? (follow.unlocked ? '不认主跟随' : '普通跟随') : pageState ? '当前无任务' : '会话状态未知';
       get('session-name').textContent = sessionName;
-      get('mode-state').textContent = passage?.session_id ? sessionName + ' · ' + (pageState.search?.reason || passage.reason) :
+      get('mode-state').textContent = manual ? sessionName + ' · ' + pageState.teleop.reason : passage?.session_id ? sessionName + ' · ' + (pageState.search?.reason || passage.reason) :
         follow ? (followActive(pageState) ? sessionName + ' · ' : '') + (labels[follow.state] || follow.state) : '—';
-      get('range-state').textContent = follow && !passage?.session_id ? ({lidar:'雷达', visual:'画面辅助', none:'等待测距'}[follow.source] || '等待测距') +
+      get('range-state').textContent = follow && !manual && !passage?.session_id ? ({lidar:'雷达', visual:'画面辅助', none:'等待测距'}[follow.source] || '等待测距') +
         ' · ' + (follow.limit_mps ?? 0).toFixed(2) + ' m/s · ' + follow.limit_reason : '—';
       const sent = pageState?.actuator?.sent, odom = pageState?.actuator?.odometry;
       get('speed-state').textContent = formatted(sent?.forward_mps, 3) + ' / ' +
@@ -600,7 +603,7 @@
       const trialBlocked = s?.sensors.trial_block_reason;
       const automatic = useAutoTarget();
       const psg = s?.passage;
-      const running = followActive(s) || Boolean(psg?.session_id);
+      const running = followActive(s) || Boolean(psg?.session_id) || Boolean(s?.teleop?.active);
       if (get('passage-watch')) {
         renderSearch(s, running);
         renderPassage(psg, s?.actuator?.sent);
@@ -630,8 +633,8 @@
         startUnlocked.disabled = pendingActions > 0 || !s?.enabled || s.view_only || running ||
           !s.control_ready || trialSelected;
       }
-      stop.textContent = s?.search ? '停止找物' : psg?.session_id ? '停止多模态通行' : s?.follow.unlocked ? '停止不认主跟随' : followActive(s) ? '停止跟随' : '停止当前任务';
-      detection.disabled = pendingActions > 0 || !s || s.follow.unlocked || Boolean(psg?.session_id);
+      stop.textContent = s?.teleop?.active ? '停止遥控驾驶' : s?.search ? '停止找物' : psg?.session_id ? '停止多模态通行' : s?.follow.unlocked ? '停止不认主跟随' : followActive(s) ? '停止跟随' : '停止当前任务';
+      detection.disabled = pendingActions > 0 || !s || s.follow.unlocked || Boolean(psg?.session_id) || s.teleop?.active;
       detection.textContent = s?.enabled ? '关闭人物识别' : '开启人物识别';
     }
 
@@ -655,7 +658,7 @@
         get('track-count').textContent = s.ids.length + ' 个跟踪目标';
         const followStatus = get('follow-status');
         const remaining = s.follow.local_trial_seconds;
-        const followMessage = s.patrol ? s.patrol.reason : s.search ? s.search.reason : s.passage?.session_id ? s.passage.reason : remaining == null ? s.follow.status :
+        const followMessage = s.teleop?.active ? s.teleop.reason : s.patrol ? s.patrol.reason : s.search ? s.search.reason : s.passage?.session_id ? s.passage.reason : remaining == null ? s.follow.status :
           s.follow.status + ' · 剩余 ' + Math.ceil(remaining) + ' 秒';
         if (followStatus.textContent !== followMessage) followStatus.textContent = followMessage;
         followStatus.dataset.tone = s.follow.status.startsWith('已暂停') ? 'warn' : s.follow.target !== null ? 'good' : '';

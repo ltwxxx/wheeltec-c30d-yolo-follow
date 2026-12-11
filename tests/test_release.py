@@ -73,6 +73,8 @@ response = app.test_client().get('/')
 assert response.status_code == 200
 assert 'html' in response.get_data(as_text=True).lower()
 assert b'id="object-detect"' in response.data
+assert b'href="/teleop"' in response.data
+assert b'data-key="KeyW"' in app.test_client().get('/teleop').data
 assert b'http://127.0.0.1:8770/' in response.data and b'/camera/color.mjpg' in response.data
 assert not (model / 'paper-gpu-512x384.onnx').exists()
 print('standalone runtime resources loaded')
