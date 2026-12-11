@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>遥控驾驶 · WHEELTEC C30D</title>
+  <style>
+    :root{color-scheme:light;--ink:#192e29;--muted:#566b62;--line:#cfd9cf;--green:#156648;--lime:#c6f383;--red:#993b32;--mono:"IBM Plex Mono",Consolas,monospace}
+    *{box-sizing:border-box}body{margin:0;background:#f3f5ef;color:var(--ink);font:15px/1.5 Inter,"Microsoft YaHei",sans-serif}
+    a{color:var(--green);text-underline-offset:3px}button{font:inherit;color:inherit;border:1px solid var(--line);border-radius:7px;background:#fff;padding:8px 14px;cursor:pointer}
+    button:hover:enabled{border-color:var(--green)}button:focus-visible,a:focus-visible{outline:3px solid #188268;outline-offset:3px}button:disabled{color:#79867e;background:#f0f2ed;cursor:default}
+    .wrap{max-width:1250px;padding-inline:clamp(14px,3vw,42px);margin:auto}header{background:#172923;color:#f2f6ec}.bar,.row,.title,.heading,.foot,.actions,.measure{display:flex;align-items:center;gap:12px}
+    .bar{min-height:52px;justify-content:space-between}.bar a{color:#e1eadc;text-decoration:none}.brand{font-weight:750;letter-spacing:.08em}.brand small{color:#c0d1c2;font:13px var(--mono);letter-spacing:0}
+    h1,h2,p{margin:0}.title{justify-content:space-between;margin:clamp(16px,2.2vw,28px) 0 15px}h1{font-size:clamp(25px,3vw,36px);letter-spacing:-.045em}h2{font-size:18px}
+    .pill{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-size:13px}.pill::before{content:"";width:8px;height:8px;border-radius:50%;background:#a8b4aa}.pill[data-live="true"]::before{background:#52a363}
+    .layout{display:grid;grid-template-columns:1.15fr 1fr;grid-template-areas:"camera trail" "drive drive";gap:14px;padding-bottom:24px}
+    .panel{border:1px solid var(--line);background:#fff;border-radius:13px;overflow:hidden;min-width:0}.camera{grid-area:camera}.trail{grid-area:trail}.drive{grid-area:drive}
+    .heading,.foot{padding:12px 17px;justify-content:space-between}.heading{border-bottom:1px solid var(--line)}.foot{font-size:13px;color:var(--muted);min-height:44px;flex-wrap:wrap;gap:7px}
+    .media,.chart{height:clamp(225px,35vh,375px);position:relative}.media{background:#14221f;display:grid;place-items:center;overflow:hidden}.media canvas{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain}
+    .media[data-live="false"] canvas{opacity:.32}.overlay{position:absolute;color:#eff5e8;background:#112019da;border-radius:6px;padding:5px 12px;font-size:14px}.chart{background:#f2f6f0}.chart canvas{width:100%;height:100%;display:block}
+    .mono,output{font-family:var(--mono);font-variant-numeric:tabular-nums}.small{font-size:13px;color:var(--muted)}.text-button{font-size:13px;border:0;background:none;padding:3px 0;color:var(--green);text-decoration:underline;text-underline-offset:3px}
+    .text-button:disabled{background:none}.drive-inner{padding:16px 18px;display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:clamp(16px,3vw,42px)}
+    .pad{display:grid;grid-template-columns:repeat(3,56px);gap:5px}.key{padding:5px 2px;line-height:1.15;user-select:none;touch-action:none;background:#f3f6ef;box-shadow:0 2px 0 #cdd7cd}
+    .key b{font:600 18px var(--mono);display:block}.key span{font-size:11px}.key:first-child{grid-column:2}.key:nth-child(2){grid-column:1}.key.held{background:var(--lime);color:var(--ink);border-color:var(--green);box-shadow:inset 0 1px 2px #aac385}
+    .notice{font-weight:600;margin-bottom:4px}.actions{flex-wrap:wrap;margin-top:9px;gap:8px}.primary{background:var(--green);border-color:var(--green);color:#fff;font-weight:650}.stop{background:#fff2ee;color:var(--red);border-color:#dfb4a9;font-weight:650}
+    .tools{padding:10px 17px;border-top:1px solid var(--line);justify-content:space-between;flex-wrap:wrap}.tools button,.tools a{font-size:13px}
+    .measure{gap:20px}.measure div{display:grid;gap:1px}.measure output{font-size:17px;font-weight:600}.measure span{color:var(--muted);font-size:12px}
+    [hidden]{display:none!important}@media(max-width:760px){.layout{grid-template-columns:1fr;grid-template-areas:"camera" "drive" "trail"}.media,.chart{height:clamp(180px,31vh,325px)}.drive-inner{grid-template-columns:auto 1fr;gap:12px}.measure{grid-column:1/-1;border-top:1px solid var(--line);padding-top:8px}.measure div{display:flex;align-items:baseline;gap:6px}.pad{grid-template-columns:repeat(3,46px)}}
+    @media(max-width:420px){.drive-inner{padding:12px}.pad{grid-template-columns:repeat(3,39px)}.actions button{padding:7px 9px}.bar,.title{gap:6px}.heading,.foot,.tools{padding-inline:12px}}
+  </style>
+</head>
+<body>
+  <header><div class="bar wrap"><span class="brand">WHEELTEC <small>/ C30D</small></span><a href="/">返回小车控制台 ↗</a></div></header>
+  <main class="wrap">
+    <div class="title"><h1>遥控驾驶</h1><span class="pill" id="link">正在连接车端</span></div>
+    <div class="layout">
+      <section class="panel camera"><div class="heading"><h2>车头相机</h2><span class="small mono" id="videoInfo">— FPS</span></div>
+        <div class="media" id="media" data-live="false"><canvas id="camera" width="320" height="240" aria-label="实时车头画面"></canvas><span class="overlay" id="overlay">正在连接相机</span></div>
+        <div class="foot"><span>前视 · 彩色</span><span class="mono" id="resolution">—</span></div>
+      </section>
+      <section class="panel trail"><div class="heading"><h2>行驶轨迹</h2><span class="small">轮式里程计</span></div>
+        <div class="chart"><canvas id="trail" aria-label="从起点到当前位置的实测轨迹"></canvas></div>
+        <div class="foot"><span id="scale">起步方向 ↑</span><span>累计 <strong class="mono" id="distance">0.00 m</strong></span>
+          <button class="text-button" type="button" id="export" disabled>导出 CSV</button><button class="text-button" type="button" id="reset" disabled>新建轨迹</button></div>
+      </section>
+      <section class="panel drive"><div class="drive-inner">
+        <div class="pad" aria-label="按住方向键驾驶">
+          <button class="key" data-key="KeyW" disabled><b>W</b><span>前进</span></button>
+          <button class="key" data-key="KeyA" disabled><b>A</b><span>左转</span></button>
+          <button class="key" data-key="KeyS" disabled><b>S</b><span>后退</span></button>
+          <button class="key" data-key="KeyD" disabled><b>D</b><span>右转</span></button>
+        </div>
+        <div><p id="reason" class="notice" role="status">正在读取底盘状态</p><p class="small"><strong>手动接管时自动避障关闭。</strong>按住 WASD 或屏幕按键驾驶，松开停车。空格停车并结束接管。</p>
+          <div class="actions"><button class="primary" id="arm" disabled>接管遥控</button><button class="stop" id="stop">立即停车</button></div>
+        </div>
+        <div class="measure"><div><span>实际速度</span><output id="speed">—</output></div><div><span>电量估算</span><output id="battery">—</output></div></div>
+      </div><div class="row tools"><div class="row"><button id="mapping" disabled>开始雷达建图</button><span class="small" id="mapMode">读取地图服务中</span></div><a href="/room">房间地图与禁入区 ↗</a></div></section>
+    </div>
+  </main>
+  <script>
+    'use strict';
+    const el = id => document.getElementById(id);
+    const keys = [...document.querySelectorAll('[data-key]')];
+    const codes = new Set(keys.map(key => key.dataset.key));
+    const keyboard = new Set(), pointers = new Map();
+    let lease = null, serial = 0, armEpoch = 0, pendingArm = false, inflight = 0;
+    let status = null, lastState = -Infinity, shownFrame = '', shownAt = -Infinity, notice = '';
+    let mapMode = null, mapBusy = false;
+    let trailId = '', points = [], pose = null, currentSegment = 0;
+
+    async function api(path, body, timeout=1800) {
+      const options = {cache:'no-store', signal:AbortSignal.timeout(timeout)};
+      if (body !== undefined) Object.assign(options, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      const response = await fetch(path, options), result = await response.json();
+      if (!response.ok) throw Error(result.error || '车端未响应');
+      return result;
+    }
+    function freshVideo() { return performance.now()-shownAt < 350 && !document.hidden; }
+    function held(code) { return keyboard.has(code) || [...pointers.values()].includes(code); }
+    function render() {
+      const online = performance.now()-lastState < 1400, live = freshVideo();
+      el('link').dataset.live = online;
+      el('link').textContent = online ? (lease ? '本页已接管' : status?.active ? '其他页面已接管' : '车端在线') : '车端连接中断';
+      el('media').dataset.live = live;
+      el('overlay').hidden = live;
+      el('overlay').textContent = shownFrame ? '画面暂停' : '等待车头画面';
+      el('arm').disabled = !online || !live || pendingArm || !!lease || status?.active || !!status?.unavailable;
+      el('arm').textContent = lease ? '已接管遥控' : pendingArm ? '正在接管' : '接管遥控';
+      el('reason').textContent = notice || status?.unavailable || (lease ? status?.reason : status?.active ? '其他页面正在驾驶' : status?.reason) || '等待车端状态';
+      for (const key of keys) { key.disabled = !lease; key.classList.toggle('held', !!lease && held(key.dataset.key)); }
+      el('reset').disabled = !online || !points.length || !!lease || status?.active;
+      el('export').disabled = !points.length;
+      el('mapping').disabled = !online || !mapMode || mapBusy || mapMode === 'mapping' || !!lease || status?.active;
+    }
+
+    const camera = el('camera'), cameraCtx = camera.getContext('2d',{alpha:false});
+    let videoCount = 0, fpsStart = performance.now();
+    async function readFrame() {
+      let delay = 18;
+      try {
+        if (document.hidden) return;
+        const response = await fetch('/teleop/frame.jpg?after='+encodeURIComponent(shownFrame), {cache:'no-store',signal:AbortSignal.timeout(850)});
+        if (response.status === 204) return;
+        if (!response.ok) throw Error();
+        const id = response.headers.get('X-Frame-Id'), frame = await createImageBitmap(await response.blob());
+        try {
+          if (document.hidden || !id) return;
+          if (camera.width!==frame.width || camera.height!==frame.height) {camera.width=frame.width;camera.height=frame.height;}
+          cameraCtx.drawImage(frame,0,0);
+          shownFrame=id; shownAt=performance.now(); videoCount++;
+          el('resolution').textContent=frame.width+' × '+frame.height;
+          if (shownAt-fpsStart>=1000) {
+            el('videoInfo').textContent=Math.round(1000*videoCount/(shownAt-fpsStart))+' FPS';
+            videoCount=0;fpsStart=shownAt;
+          }
+        } finally {frame.close();}
+      } catch {delay=160;}
+      finally {setTimeout(readFrame, document.hidden ? 350 : delay);}
+    }
+
+    function drawTrail() {
+      const canvas=el('trail'), w=canvas.clientWidth, h=canvas.clientHeight;
+      if (!w || !h) return;
+      const dpr=Math.min(devicePixelRatio,2);
+      if (canvas.width!==Math.round(w*dpr) || canvas.height!==Math.round(h*dpr)) {
+        canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);
+      }
+      const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+      let xmin=0,xmax=0,ymin=0,ymax=0;
+      for (const [x,y] of (pose ? [...points,pose] : points)) {
+        xmin=Math.min(xmin,x);xmax=Math.max(xmax,x);ymin=Math.min(ymin,y);ymax=Math.max(ymax,y);
+      }
+      const z=Math.min((w-60)/Math.max(.75,ymax-ymin),(h-52)/Math.max(.75,xmax-xmin));
+      const u=y=>w/2-(y-(ymax+ymin)/2)*z, v=x=>h/2-(x-(xmax+xmin)/2)*z;
+      const unit=10**Math.floor(Math.log10(50/z));
+      const step=[1,2,5,10].map(n=>n*unit).find(n=>n*z>=36) || 10*unit;
+      ctx.beginPath();ctx.strokeStyle='#dce5db';ctx.lineWidth=1;
+      for(let i=(u(0)%(step*z)+step*z)%(step*z);i<w;i+=step*z){ctx.moveTo(i,0);ctx.lineTo(i,h);}
+      for(let j=(v(0)%(step*z)+step*z)%(step*z);j<h;j+=step*z){ctx.moveTo(0,j);ctx.lineTo(w,j);}
+      ctx.stroke(); el('scale').textContent='每格 '+Number(step.toPrecision(2))+' m · 起步方向 ↑';
+      if (!points.length) {ctx.fillStyle='#566b62';ctx.font='14px sans-serif';ctx.textAlign='center';ctx.fillText('接管后从当前位置记录',w/2,h/2);return;}
+      let leg=null;ctx.beginPath();ctx.strokeStyle='#16745b';ctx.lineWidth=2.5;ctx.lineJoin='round';
+      for(const [x,y,n] of points){if(n!==leg)ctx.moveTo(u(y),v(x));else ctx.lineTo(u(y),v(x));leg=n;}
+      if(pose && leg===currentSegment)ctx.lineTo(u(pose[1]),v(pose[0]));
+      ctx.stroke();ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(u(0),v(0),5,0,2*Math.PI);ctx.fill();ctx.stroke();
+      ctx.fillStyle='#425d4f';ctx.font='12px sans-serif';ctx.textAlign='left';ctx.fillText('起点',u(0)+8,v(0)+14);
+      if(pose){ctx.save();ctx.translate(u(pose[1]),v(pose[0]));ctx.rotate(-pose[2]);ctx.fillStyle='#183e32';ctx.beginPath();ctx.moveTo(0,-9);ctx.lineTo(6,6);ctx.lineTo(0,3);ctx.lineTo(-6,6);ctx.closePath();ctx.fill();ctx.restore();}
+    }
+
+    async function readState() {
+      const previousLease=lease;
+      try {
+        const s=await api('/teleop/state?track='+encodeURIComponent(trailId)+'&offset='+points.length);
+        status=s;lastState=performance.now();
+        if (previousLease && previousLease===lease && !s.active) {drop(false);notice=s.reason;}
+        const t=s.trail;
+        if(t.id!==trailId || t.offset!==points.length)points=[];
+        trailId=t.id;points.push(...t.points);pose=t.pose;currentSegment=t.segment;drawTrail();
+        el('distance').textContent=t.distance_m.toFixed(2)+' m';
+        const b=s.battery,o=s.odometry;
+        el('battery').textContent=b?.percent!=null ? b.percent+'% · '+b.voltage.toFixed(2)+' V' : '—';
+        el('speed').textContent=o?.age_s<.85 ? o.forward_mps.toFixed(2)+' m/s' : '—';
+      } catch {if(lease && performance.now()-lastState>1000)drop(true);}
+      finally {render();setTimeout(readState,280);}
+    }
+
+    function clearKeys(){keyboard.clear();pointers.clear();}
+    function drop(sendEnd) {
+      const old=lease;lease=null;armEpoch++;pendingArm=false;clearKeys();
+      if(old && sendEnd){
+        const body=JSON.stringify({token:old});
+        const queued=navigator.sendBeacon('/teleop/end',new Blob([body],{type:'application/json'}));
+        if(!queued)fetch('/teleop/end',{method:'POST',headers:{'Content-Type':'application/json'},body,keepalive:true}).catch(()=>{});
+      }
+      render();
+    }
+    async function sendKeys(transition=false) {
+      if(!lease || (!transition && inflight))return;
+      const mine=lease,seq=++serial;
+      const forward=Number(held('KeyW'))-Number(held('KeyS')), turn=Number(held('KeyA'))-Number(held('KeyD'));
+      inflight++;
+      try {await api('/teleop/input',{token:mine,seq,forward,turn,frame:freshVideo()?shownFrame:null},650);}
+      catch(e){if(lease===mine && seq===serial){drop(true);notice=e.message;render();}}
+      finally{inflight--;}
+    }
+    el('arm').onclick=async()=>{
+      if(pendingArm || lease || !freshVideo())return;
+      notice='';clearKeys();const epoch=++armEpoch;pendingArm=true;render();
+      try{
+        const s=await api('/teleop/state?track='+encodeURIComponent(trailId)+'&offset='+points.length);
+        if(epoch!==armEpoch)return;
+        const r=await api('/teleop/start',{start_status:s.start_status});
+        if(epoch!==armEpoch || document.hidden || !document.hasFocus()){await api('/teleop/end',{token:r.token});return;}
+        lease=r.token;serial=0;sendKeys(true);
+      }catch(e){if(epoch===armEpoch)notice=e.message;}
+      finally{if(epoch===armEpoch)pendingArm=false;render();}
+    };
+    async function stopAll() {
+      drop(false);
+      notice = '正在请求停车';
+      render();
+      try {
+        await api('/follow', {target:null});
+        notice = '停车指令已下发，遥控已结束';
+      } catch (e) {
+        notice = e.message;
+      }
+      render();
+    }
+    el('stop').onclick=stopAll;
+    window.addEventListener('keydown',e=>{
+      if(e.altKey || e.ctrlKey || e.metaKey || e.isComposing)return;
+      if((e.code==='Space' || e.code==='Escape') && (lease || pendingArm)){e.preventDefault();if(!e.repeat)stopAll();return;}
+      if(!lease || !codes.has(e.code))return;
+      e.preventDefault();
+      if (!e.repeat && !keyboard.has(e.code)) {
+        keyboard.add(e.code);
+        sendKeys(true);
+        render();
+      }
+    });
+    window.addEventListener('keyup', e => {
+      if (keyboard.delete(e.code)) {
+        e.preventDefault();
+        sendKeys(true);
+        render();
+      }
+    });
+    for (const key of keys) {
+      key.onpointerdown = e => {
+        if (!lease || e.button !== 0) return;
+        e.preventDefault();
+        key.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId, key.dataset.key);
+        sendKeys(true);
+        render();
+      };
+      const release = e => {
+        if (pointers.delete(e.pointerId)) {
+          sendKeys(true);
+          render();
+        }
+      };
+      key.onpointerup = key.onpointercancel = key.onlostpointercapture = release;
+      key.oncontextmenu = e => e.preventDefault();
+    }
+    for (const event of ['blur','pagehide','offline']) window.addEventListener(event, () => drop(true));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) drop(true); });
+    setInterval(() => { if (lease) sendKeys(); render(); }, 75);
+    async function readMapMode() {
+      try { mapMode = (await api('/room/state')).mode; }
+      catch { mapMode = null; }
+      el('mapMode').textContent = {mapping:'雷达建图中',localize:'已载入房间',idle:'地图服务待机'}[mapMode] || '地图服务离线';
+      render();
+    }
+    el('mapping').onclick = async () => {
+      mapBusy = true;
+      render();
+      try {
+        await api('/room/mapping', {reuse:true}, 18000);
+        await readMapMode();
+      } catch (e) { notice = e.message; }
+      finally { mapBusy = false; render(); }
+    };
+    el('reset').onclick = async () => {
+      if (!confirm('清除车端本次轨迹并重新记录？')) return;
+      try {
+        await api('/teleop/trail/reset', {track:trailId});
+        notice = '轨迹已清空';
+      } catch (e) { notice = e.message; }
+      render();
+    };
+    el('export').onclick = () => {
+      const rows = [['x_forward_m','y_left_m','segment'],...points];
+      const csv = rows.map(row => row.join(',')).join('\r\n')+'\r\n';
+      const url = URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'wheeltec-trail-'+new Date().toISOString().replace(/:/g,'-')+'.csv';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+    new ResizeObserver(drawTrail).observe(el('trail'));
+    readFrame();
+    readState();
+    readMapMode();
+    setInterval(readMapMode, 3500);
+  </script>
+</body>
+</html>

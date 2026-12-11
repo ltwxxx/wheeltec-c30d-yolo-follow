@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / 'src'))
 from follow_settings import VERSION
 
 SOURCE_MODULES = (
-    'multimodal', 'object_search', 'room_grid', 'room_navigation', 'search_patrol', 'lab_mjcf',
+    'multimodal', 'object_search', 'room_grid', 'room_navigation', 'search_patrol', 'lab_mjcf', 'teleop',
     'camera_viewer', 'follow_control', 'follow_actuator', 'follow_sensors',
     'follow_settings', 'follow_session', 'follow_motion', 'battery_state',
     'lidar_geometry', 'edge_detector', 'edge_tracking', 'edge_reid', 'runtime_paths',
@@ -27,9 +27,11 @@ RELEASE_FILES.update({
     'web/templates/follow.html': 'templates/follow.html',
     'web/templates/room.html': 'templates/room.html',
     'web/templates/lab_mapper.html': 'templates/lab_mapper.html',
+    'web/templates/teleop.html': 'templates/teleop.html',
 })
 for name in (
     'models/osnet_x0_25.onnx', 'models/osnet_x0_25.json', 'models/OSNET-LICENSE',
+    'models/yolo26n-crumpled-paper/best.onnx', 'models/yolo26n-crumpled-paper/model.json',
     'ops/deploy-on-robot.sh', 'ops/robot-follow-boot.sh', 'ops/boot_health.py',
     'ops/wheeltec-follow-edge.service', 'ops/record_validation.py', 'ops/run_brake_step.py',
 ):

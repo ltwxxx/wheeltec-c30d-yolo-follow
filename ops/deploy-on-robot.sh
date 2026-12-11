@@ -20,6 +20,7 @@ bash -n ops/robot-follow-boot.sh
 curl -fsS http://127.0.0.1:18769/status | python3 -c '
 import json,sys
 state=json.load(sys.stdin)
+assert not (state.get("teleop") or {}).get("active"), "End manual drive before deploying"
 assert not (state.get("passage") or {}).get("session_id"), "Stop the multimodal session before deploying"
 d=state["follow"]
 assert not d["automatic"] and d["target"] is None and not d["unlocked"], "Follow is active; stop it before deploying"
@@ -31,7 +32,7 @@ sudo tar -C /usr/local/share -cf "$backup/assets.tar" wheeltec-follow
 cp "$HOME/.config/systemd/user/wheeltec-follow-edge.service" "$backup/edge.service"
 sudo cp /usr/local/libexec/wheeltec-follow-boot "$backup/boot.sh"
 printf '%s\n' "$backup" > "$runtime/last-backup.txt"
-bridges=(follow_sensors.py follow_actuator.py follow_settings.py follow_settings.json runtime_paths.py battery_state.py lidar_geometry.py room_grid.py room_navigation.py)
+bridges=(follow_sensors.py follow_actuator.py follow_settings.py follow_settings.json runtime_paths.py battery_state.py lidar_geometry.py room_grid.py lab_mjcf.py room_navigation.py)
 
 stop_ros_container() {
     # Restart producers and consumers together so ROS can discover them afresh.
@@ -78,9 +79,10 @@ sudo install -m 0755 ops/robot-follow-boot.sh /usr/local/libexec/wheeltec-follow
 cp ./*.py ./*.json botsort_reid.yaml "$runtime/"
 cp -R follow_bridges "$runtime/"
 mkdir -p "$runtime/templates" "$runtime/models" "$runtime/ops"
-cp templates/follow.html "$runtime/templates/"
-cp templates/room.html "$runtime/templates/"
+cp templates/*.html "$runtime/templates/"
 cp models/osnet_x0_25.onnx models/osnet_x0_25.json models/OSNET-LICENSE "$runtime/models/"
+install -d "$runtime/models/yolo26n-crumpled-paper"
+install -m 0644 models/yolo26n-crumpled-paper/{best.onnx,model.json} "$runtime/models/yolo26n-crumpled-paper/"
 cp ops/record_validation.py ops/run_brake_step.py ops/wheeltec-follow-edge.service "$runtime/ops/"
 cp SHA256SUMS "$runtime/release-$release.sha256"
 cp ops/wheeltec-follow-edge.service "$HOME/.config/systemd/user/wheeltec-follow-edge.service"

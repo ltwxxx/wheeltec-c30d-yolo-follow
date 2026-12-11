@@ -308,6 +308,95 @@ def viewer(monkeypatch, tmp_path):
     return viewer
 
 
+def test_object_snapshot_uses_same_frame_and_leaves_control_idle(viewer):
+    import base64
+    from io import BytesIO
+
+    output = BytesIO()
+    Image.new('RGB', (32, 24)).save(output, 'JPEG')
+    photo = base64.b64encode(output.getvalue()).decode()
+    viewer.floor_detector = types.SimpleNamespace(detect=lambda im: [
+        {'label': 'Paper', 'confidence': .8, 'xyxy': [2, 3, im.width, im.height]}])
+    client = viewer.app.test_client()
+    assert client.post('/objects/detect').status_code == 503
+    viewer.passage.frame = dict(captured_at=viewer.time.monotonic(), observation_id='42', jpeg=photo)
+    with viewer.floor_detector_lock:
+        assert client.post('/objects/detect').status_code == 429
+    data = client.post('/objects/detect').get_json()
+    assert (data['observation_id'], data['width'], data['height'], data['jpeg']) == ('42', 32, 24, photo)
+    assert data['detections'][0]['xyxy'] == [2, 3, 32, 24]
+    viewer.passage.frame['captured_at'] -= 5
+    assert client.post('/objects/detect').status_code == 503
+    assert viewer.passage.id is None and not viewer.session.armed and viewer.pending_command is None
+
+
+def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, monkeypatch):
+    client = viewer.app.test_client()
+    now = viewer.time.monotonic()
+    odom = dict(age_s=.02, at=now, pose=[1., 2., 0.], forward_mps=0., turn_rad_s=0.)
+    health = dict(HEALTH, ok=True, bridge_time=now, active=False, odometry=odom)
+    calls = []
+    def bridge(method, path, payload=None):
+        calls.append((path, payload))
+        return health if path == '/health' else {'arm_id': 'manual-test', 'ok': True}
+    monkeypatch.setattr(viewer, 'actuator_request', bridge)
+    viewer.passage.frame = dict(captured_at=now, scan_at=0., observation_id='exact-frame', jpeg='YWJj',
+                                sectors=None)
+    assert client.get('/teleop').status_code == 200 and calls == []
+    response = client.get('/teleop/frame.jpg')
+    assert response.data == b'abc' and response.headers['X-Frame-Id'] == 'exact-frame'
+    assert client.get('/teleop/frame.jpg?after=exact-frame').status_code == 204
+    def start():
+        return client.post('/teleop/start', json={'start_status': client.get('/teleop/state').json['start_status']})
+    token = start().json['token']
+    # A new scan sees an obstacle in every direction after manual takeover.
+    viewer.passage.frame.update(scan_at=now, sectors={
+        side: dict(clearance_m=.01, covered_bins=18) for side in ('front', 'rear', 'left', 'right')
+    })
+    command = dict(token=token, frame='exact-frame', seq=1, forward=-1, turn=1)
+    assert start().status_code == 409
+    status = client.get('/status').json
+    assert status['teleop']['active'] and token not in json.dumps(status)
+    assert client.get('/healthz').json['idle'] is False
+    assert client.post('/follow', json=dict(target='auto', seq=1, start_status=status['start_status']),
+                       headers={'X-Follow-Page': 'a'*36}).status_code == 409
+    assert client.post('/passage/start', json=dict(task='stop', execute=False, start_status=status['start_status'])).status_code == 409
+    assert client.post('/room/mapping', json={}).status_code == 409
+    for operation in ('start', 'stop'):
+        assert client.post(f'/lab/{operation}', json={}).json == {'error': '请先停止当前任务'}
+    assert client.post('/teleop/input', json=command).status_code == 200
+    viewer.plan_tick(viewer.time.monotonic())
+    viewer.send_latest_command()
+    assert calls[-1][1]['active'] and calls[-1][1]['forward_mps'] == -.04 and calls[-1][1]['turn_rad_s'] == .15
+    # A key release also invalidates a plan already waiting for dispatch.
+    viewer.plan_tick(viewer.time.monotonic())
+    assert client.post('/teleop/input', json=dict(command, seq=3, forward=0, turn=0)).status_code == 200
+    viewer.send_latest_command()
+    assert calls[-1][1]['active'] is False
+    assert client.post('/teleop/input', json=dict(command, seq=2)).status_code == 409
+    assert client.post('/follow', json={'target': None}).status_code == 200
+    assert calls[-1][0] == '/stop' and client.get('/healthz').json['idle']
+    assert client.post('/teleop/input', json=dict(command, seq=4)).status_code == 409
+    assert client.post('/teleop/start', json=dict(start_status=status['start_status'])).status_code == 409
+    assert start().json['token'] != token
+    assert client.post('/teleop/end', json={'token': token}).status_code == 409
+
+
+def test_manual_start_rejects_latched_battery_without_arming(viewer, monkeypatch):
+    now = viewer.time.monotonic()
+    calls = []
+    def bridge(method, path, payload=None):
+        calls.append(path)
+        return dict(ok=True, bridge_time=now, available_forward_mps=0.,
+                    battery={'latched': True, 'recoverable': False, 'reason': '低电压保护'})
+    monkeypatch.setattr(viewer, 'actuator_request', bridge)
+    client = viewer.app.test_client()
+    mark = client.get('/teleop/state').json['start_status']
+    response = client.post('/teleop/start', json={'start_status': mark})
+    assert response.status_code == 409 and response.json['error'] == '低电压保护'
+    assert calls == ['/health'] and viewer.teleop.token is None
+
+
 def test_http_search_owns_its_analysis_photo_and_rejects_late_results(viewer, tmp_path):
     import base64
     client = viewer.app.test_client()

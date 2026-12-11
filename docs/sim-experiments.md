@@ -35,6 +35,27 @@ Windows 使用 .venv-sim\Scripts\python。本机已有 /Users/mac/mujoco-sim：
 轨迹在总时长60%处结束，留出最终保持距离的评测窗口。
 人物使用 mocap 脚本驱动，非真实步态与人体动力学；车体按物理引擎推进，不强行扶正。
 
+## 仿真参数来源
+
+批量实验和 ROS SIL 节点共用一份参数清单：`ros2_ws/src/follow_sim/config/sim_vehicle.json`。
+每个字段带证据等级，校验由 `follow_sim/vehicle_params.py` 完成（纯标准库，不依赖 ROS 或 MuJoCo）。
+
+| 证据等级 | 含义 |
+| --- | --- |
+| `factory_model` | 原厂模型或 `config/calibration.json` 里的几何 |
+| `observed_read_only` | 真车只读采样到的接口事实（话题名、束数、量程） |
+| `simulation_assumption` | 仿真假设，不等于实测 |
+| `teaching_placeholder` | 教学占位值，必须替换成实测 |
+| `unmeasured` | 未测，值保持 `null` |
+
+写进 MJCF 的只有有来源的部分：车壳半宽、车头参考点、雷达安装点、四个轮子的横向位置和碰撞半径。
+相机光学中心不动——`camera_link_x_m` 是原厂 link 位置，不等于镜头光学中心。
+未测项（质量、转动惯量、轮胎摩擦、电机力矩、指令延迟）保持空值，校验会拒绝给它们填数。
+
+每次实验把套用参数后的模型存成 `model.xml`，并在 `manifest.json` 里记录
+`vehicle_config_sha256`、`fidelity` 和 `unmeasured` 列表；
+`--replay` 直接用保存的 `model.xml`，不会按当前配置重新套一遍。
+
 ## 输入模式与控制器
 
 ~~~console
@@ -117,8 +138,9 @@ Isaac Sim官方提供将虚拟相机RGB/深度发布到ROS 2的流程：
 [域随机化](https://docs.nvidia.com/learning/physical-ai/getting-started-with-isaac-sim/latest/synthetic-data-generation-for-perception-model-training-in-isaac-sim/03-domain-randomization-with-replicator.html)。
 随机化范围应来自真实分布或实测不确定性，并在未用于调参的真机条件下验证。
 
-当前主要差异：教学车几何与轮型未核对；执行器/摩擦未标定；单束测距替代二维雷达；
-橙色像素替代YOLO/Re-ID；没有车端网络、推理与执行器延迟链路。
+当前主要差异：轮径轮距仍是教学占位；质量、惯量、摩擦、电机与指令延迟未标定；
+单束测距替代二维雷达；橙色像素替代YOLO/Re-ID；没有车端网络、推理与执行器延迟链路。
+参数清单里哪些是实测、哪些是占位，见上面的证据等级表。
 在这个卡通人物模型上跑YOLO也不等于感知真实性已验证。
 
 ### 评测gap的顺序
@@ -146,7 +168,8 @@ Isaac Sim官方提供将虚拟相机RGB/深度发布到ROS 2的流程：
 ~~~console
 python -B -m pytest -q -p no:cacheprovider
 # 在仿真环境额外安装pytest后运行物理集成与复现测试
-~/mujoco-sim/bin/python -B -m pytest tests/test_sim_experiments.py -q -p no:cacheprovider
+~/mujoco-sim/bin/python -B -m pytest tests/test_sim_experiments.py tests/test_sim_vehicle_params.py -q -p no:cacheprovider
 ~~~
 
 未安装MuJoCo的普通开发环境会跳过物理集成测试，其余场景与指标测试照常运行。
+`tests/test_sim_vehicle_params.py` 只依赖标准库，任何环境都能跑。

@@ -5,7 +5,7 @@
 *{box-sizing:border-box}body{margin:0;background:#f1f3ee;color:#172724;font:15px/1.55 Inter,"Microsoft YaHei",sans-serif}header{background:#192525;color:white;padding:14px max(18px,5vw)}header a{color:#c7f16f}main{max-width:900px;margin:20px auto;padding:0 16px}section{background:white;padding:18px;border:1px solid #d5dcd3;border-radius:12px}h1{font-size:27px}button,select{cursor:pointer;font:inherit;background:white;border:1px solid #aabcaf;color:inherit;border-radius:7px;padding:7px 12px}button:focus-visible,select:focus-visible{outline:3px solid #16846a}button:disabled{opacity:.55}.row{display:flex;flex-wrap:wrap;gap:8px;margin-block:10px}canvas{display:block;background:#eee;width:100%;height:auto;image-rendering:pixelated;touch-action:manipulation}#message{min-height:1.6em;color:#27523c}.primary{background:#c7f16f}
 </style></head><body><header><a href="/">返回小车控制台</a></header><main><h1>房间地图</h1><section>
 <div class="row"><button id="mapping">开始建图</button><button id="refresh">读取当前地图</button><button id="localize">载入已存地图</button><button id="idle">退出地图服务</button></div>
-<p id="help">首次建图后，在图中依次点选房间边界，至少三个顶点。可添加多个禁入区。</p>
+<p id="help">可在<a href="/teleop">遥控驾驶页</a>看车头画面采图。结束遥控后读取地图，依次点选至少三个房间边界顶点，可添加多个禁入区。</p>
 <canvas id="map" width="500" height="240" aria-label="房间栅格地图"></canvas>
 <div class="row"><select id="layer" aria-label="编辑范围"><option value="room">房间边界</option></select><button id="add">添加禁入区</button><button id="undo">撤销顶点</button><button id="save" class="primary">保存并定位</button><button id="initial">设置车头位姿</button></div>
 <p id="message" role="status"></p></section></main>

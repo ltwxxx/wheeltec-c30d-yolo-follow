@@ -15,7 +15,7 @@ cv2.setNumThreads(1)
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import CameraInfo, Image, LaserScan
 from tf2_msgs.msg import TFMessage
@@ -143,6 +143,8 @@ class Sensors(Node):
         self.declare_parameter("scan_topic", "/scan")
         self.declare_parameter("http_port", 18767)
         self.lock = threading.Lock()
+        self.color_ready = threading.Condition(self.lock)
+        self.color_sequence = 0
         self.colors = deque(maxlen=6)
         self.depths = deque(maxlen=8)
         self.camera_info = None
@@ -151,7 +153,8 @@ class Sensors(Node):
         self.transforms = {}
         self.transform_received = {}
         self.create_subscription(TFMessage, TRANSFORM_TOPIC, self.on_transform, 10)
-        self.create_subscription(TFMessage, "/tf_static", self.on_transform_static, 10)
+        static_qos = QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(TFMessage, "/tf_static", self.on_transform_static, static_qos)
         for kind, topic, callback in (
             (Image, self.get_parameter("color_image_topic").value, self.on_color),
             (Image, self.get_parameter("depth_image_topic").value, self.on_depth),
@@ -161,10 +164,27 @@ class Sensors(Node):
             self.create_subscription(kind, topic, callback, qos_profile_sensor_data)
 
     def on_color(self, message):
-        with self.lock:
+        with self.color_ready:
             if self.colors and stamp_ns(self.colors[-1][1]) == stamp_ns(message):
                 return
             self.colors.append((time.monotonic(), message))
+            self.color_sequence += 1
+            self.color_ready.notify_all()
+
+    def next_color_jpeg(self, previous):
+        with self.color_ready:
+            if not self.color_ready.wait_for(lambda: self.colors and self.color_sequence != previous, timeout=1):
+                return None
+            sequence = self.color_sequence
+            received, color = self.colors[-1]
+        if time.monotonic() - received > .25 or color.encoding != 'rgb8':
+            return None
+        rgb = np.ndarray((color.height, color.width, 3), dtype=np.uint8,
+                         buffer=color.data, strides=(color.step, 3, 1))
+        ok, jpeg = cv2.imencode('.jpg', cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 78])
+        if not ok:
+            raise ValueError('彩色画面压缩失败')
+        return sequence, stamp_ns(color), jpeg.tobytes()
 
     def on_depth(self, message):
         with self.lock:
@@ -432,6 +452,9 @@ def handler(sensors):
 
         def do_GET(self):
             requested_at = time.monotonic()
+            if self.path == "/color.mjpg":
+                self.color_stream()
+                return
             if self.path not in ("/frame", "/scan", "/mapping_cloud", "/health"):
                 self.send_error(404)
                 return
@@ -465,6 +488,26 @@ def handler(sensors):
                 self.wfile.write(payload)
             except (BrokenPipeError, ConnectionResetError):
                 pass
+
+        def color_stream(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=color")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            previous = None
+            try:
+                while rclpy.ok():
+                    frame = sensors.next_color_jpeg(previous)
+                    if frame is None:
+                        break
+                    previous, stamp, jpeg = frame
+                    header = (f"--color\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpeg)}\r\n"
+                              f"X-Sequence: {previous}\r\nX-Stamp-Ns: {stamp}\r\n\r\n")
+                    self.wfile.write(header.encode("ascii") + jpeg + b"\r\n")
+            except (OSError, ValueError, cv2.error):
+                return
 
         def log_message(self, *_args):
             pass

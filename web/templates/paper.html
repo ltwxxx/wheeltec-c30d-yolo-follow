@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>纸团高速追踪 · WHEELTEC C30D</title>
+  <style>
+    :root { color-scheme: light; --ink:#1c3028; --muted:#54685f; --line:#cfdacf; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:#edf1eb; color:var(--ink); font:16px/1.55 "Segoe UI","Microsoft YaHei",sans-serif; }
+    main { width:min(100% - 32px, 900px); margin:28px auto; }
+    a { color:#226249; text-underline-offset:3px; }
+    header, .status { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:12px; }
+    h1 { font-size:clamp(25px,4vw,38px); letter-spacing:-.035em; margin:16px 0; }
+    button { color:var(--ink); background:white; border:1px solid #93aa9d; border-radius:7px; padding:8px 15px; font:inherit; cursor:pointer; }
+    figure { overflow:hidden; margin:0; background:white; border:1px solid var(--line); border-radius:12px; }
+    .screen { background:#192c27; display:grid; place-items:center; }
+    img { display:block; width:min(100%,640px); aspect-ratio:4/3; object-fit:contain; }
+    img[hidden] { display:none; }
+    .status { padding:12px 18px; }
+    #detail { font-size:14px; color:var(--muted); overflow-wrap:anywhere; }
+    dl { display:grid; grid-template-columns:repeat(4,1fr); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:10px; overflow:hidden; margin:14px 0; }
+    dl div { background:#f8faf7; padding:12px 16px; }
+    dt,.note { color:var(--muted); font-size:14px; }
+    dd { margin:2px 0 0; font-size:24px; font-weight:650; font-variant-numeric:tabular-nums; }
+    @media(max-width:540px) { dl { grid-template-columns:repeat(2,1fr); } main { margin-top:16px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <a href="http://127.0.0.1:8769/">← 返回小车控制台</a>
+    <header><h1>纸团高速追踪</h1><button id="toggle" type="button">定格看框</button></header>
+    <figure>
+      <div class="screen">
+        <img id="video" src="/stream.mjpg" alt="车头视角，显示纸团检测框、编号和最近的运动轨迹">
+        <img id="still" hidden alt="定格的原始采样画面及其检测结果">
+      </div>
+      <figcaption class="status"><strong id="state" role="status">正在连接车头相机…</strong><span id="detail">YOLO26n · RTX 3090</span></figcaption>
+    </figure>
+    <dl>
+      <div><dt>相机 FPS</dt><dd id="camera">—</dd></div>
+      <div><dt>电脑接收 FPS</dt><dd id="received">—</dd></div>
+      <div><dt>纸团识别 FPS</dt><dd id="tracked">—</dd></div>
+      <div><dt>单帧识别耗时</dt><dd id="time">—</dd></div>
+    </dl>
+    <p class="note">绿框是 YOLO 识别到的纸团，橙框是浅色运动候选，黄线是最近的轨迹。「定格看框」可查看过去 5 秒内最近一张有框画面，也可继续直播。</p>
+  </main>
+  <script>
+    const get = id => document.getElementById(id);
+    const video = get('video');
+    const still = get('still');
+    let paused = false;
+    let revision = 0;
+    let retry = 0;
+    let statusFailures = 0;
+    let nextReconnect = 0;
+    let stillUrl;
+    function clearMetrics() { for (const id of ['camera','received','tracked','time']) get(id).textContent = '—'; }
+    function reconnectStream() {
+      if (paused || retry) return;
+      retry = setTimeout(() => {
+        retry = 0;
+        if (!paused) video.src = '/stream.mjpg?t='+Date.now();
+      }, 900);
+      video.removeAttribute('src');
+    }
+    video.onerror = reconnectStream;
+    get('toggle').onclick = async () => {
+      const toggle = get('toggle');
+      revision++;
+      clearTimeout(retry); retry = 0;
+      if (paused) {
+        paused = false;
+        video.src = '/stream.mjpg?t='+Date.now();
+        toggle.disabled = true;
+        toggle.textContent = '定格看框';
+        get('state').textContent = '正在恢复直播…';
+        return;
+      }
+      toggle.disabled = true;
+      let url;
+      try {
+        const response = await fetch('/snapshot.jpg', {cache:'no-store',signal:AbortSignal.timeout(3000)});
+        if (!response.ok) throw new Error();
+        const tracks = JSON.parse(response.headers.get('X-Paper-Tracks') || '[]');
+        url = URL.createObjectURL(await response.blob());
+        still.src = url;
+        await still.decode();
+        if (stillUrl) URL.revokeObjectURL(stillUrl);
+        stillUrl = url;
+        paused = true; revision++;
+        still.hidden = false; video.hidden = true; video.removeAttribute('src');
+        toggle.textContent = '继续直播';
+        get('state').textContent = tracks.length ? '已定格 · '+tracks.map(trackLabel).join('、') : '已定格 · 近期未检测到纸团';
+        get('detail').textContent = '采样帧 #'+response.headers.get('X-Sequence');
+        clearMetrics();
+      } catch {
+        if (url) URL.revokeObjectURL(url);
+        get('state').textContent = '暂时无法定格，正在等待实时画面';
+      } finally { toggle.disabled = false; }
+    };
+    const trackLabel = t => (t.source === 'motion' ? '运动候选 #' : '纸团 #')+t.id;
+    async function refresh() {
+      const current = revision;
+      try {
+        if (paused) return;
+        const response = await fetch('/status', {cache:'no-store',signal:AbortSignal.timeout(2000)});
+        if (!response.ok) throw new Error();
+        const s = await response.json();
+        if (revision !== current) return;
+        statusFailures = 0;
+        if (s.online && video.naturalWidth && !still.hidden) {
+          video.hidden = false; still.hidden = true;
+          still.removeAttribute('src'); URL.revokeObjectURL(stillUrl); stillUrl = undefined;
+          get('toggle').disabled = false;
+        }
+        const labels = s.tracks.map(trackLabel);
+        get('state').textContent = s.online ? (labels.join('、') || '画面中未识别到纸团') : '等待新画面';
+        get('detail').textContent = s.online ? '采样帧 #'+s.sequence+' · YOLO26n' : (s.error || '等待相机与电脑连接');
+        for (const [id,key] of [['camera','camera_fps'],['received','received_fps'],['tracked','tracked_fps']]) {
+          get(id).textContent = s[key] ? s[key].toFixed(1) : '—';
+        }
+        get('time').textContent = s.inference_ms == null ? '—' : s.inference_ms+' ms';
+      } catch {
+        if (revision === current) {
+          get('state').textContent='追踪服务连接中断'; get('detail').textContent='正在重连'; clearMetrics();
+          if (++statusFailures >= 2 && Date.now() >= nextReconnect) {
+            nextReconnect = Date.now() + 8000; reconnectStream();
+          }
+        }
+      } finally { setTimeout(refresh, 400); }
+    }
+    refresh();
+  </script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-"""差速小车运动学仿真，话题契约与真车一致。"""
+"""差速小车运动学仿真，话题、坐标系和雷达参数都取自 sim_vehicle.json。"""
 
 import math
 import random
@@ -16,7 +16,8 @@ from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Float32
 from tf2_msgs.msg import TFMessage
 
-BEAMS = 360                  # 360 束 × 0.01745rad ≈ 6.28rad，才能过 follow_sensors.py:114 的"整圈扫描"判据
+from .vehicle_params import default_config_path, load_vehicle_params, value
+
 TAU = 2.0 * math.pi
 
 
@@ -24,13 +25,26 @@ class KinematicsNode(Node):
     def __init__(self):
         super().__init__('follow_sim')
 
-        self.declare_parameter('cmd_vel_topic', '/cmd_vel')
-        self.declare_parameter('odometry_topic', '/odom')
-        self.declare_parameter('scan_topic', '/scan')
-        self.declare_parameter('battery_voltage_topic', '/PowerVoltage')
+        self.declare_parameter('vehicle_config', '')
+        params = load_vehicle_params(self.get_parameter('vehicle_config').value
+                                     or default_config_path())
+        contract = params['contract']
+        self.frames = {name: contract[name] for name in
+                       ('odom_frame_id', 'base_frame_id', 'scan_frame_id')}
+        self.static_transforms = params['static_transforms']
+        self.beams = int(value(params, 'sensors', 'scan_beams'))
+        self.scan_angle_min = value(params, 'sensors', 'scan_angle_min_rad')
+        self.scan_range_min = value(params, 'sensors', 'scan_range_min_m')
+        self.scan_range_max = value(params, 'sensors', 'scan_range_max_m')
+
+        self.declare_parameter('cmd_vel_topic', contract['cmd_vel_topic'])
+        self.declare_parameter('odometry_topic', contract['odometry_topic'])
+        self.declare_parameter('scan_topic', contract['scan_topic'])
+        self.declare_parameter('battery_voltage_topic', contract['battery_voltage_topic'])
         # 必须在自己创建发布器之前检查，否则会把仿真自己误判为真车。
         if self.count_publishers(self.get_parameter('battery_voltage_topic').value) > 0:
-            raise RuntimeError('检测到真底盘在发 /PowerVoltage，仿真拒绝启动（避免与真实数据抢话题）')
+            raise RuntimeError('检测到真底盘在发 %s，仿真拒绝启动（避免与真实数据抢话题）'
+                               % self.get_parameter('battery_voltage_topic').value)
         self.declare_parameter('person_x', 2.5)
         self.declare_parameter('person_y', 0.0)
         self.declare_parameter('person_radius', 0.35)
@@ -47,18 +61,21 @@ class KinematicsNode(Node):
         self.pub_scan = self.create_publisher(LaserScan, self.get_parameter('scan_topic').value, 10)
         self.pub_volt = self.create_publisher(Float32, self.get_parameter('battery_voltage_topic').value, 10)
         self.pub_tf = self.create_publisher(TFMessage, '/tf', 10)
+        self.pub_tf_static = self.create_publisher(TFMessage, '/tf_static', 10)
 
         self._lock = threading.Lock()
         self._v = 0.0
         self._w = 0.0
         self._cmd_at = 0.0
         self._x = self._y = self._yaw = 0.0
-        self._volt = 12.4
+        self._volt = value(params, 'sensors', 'battery_voltage_v')
 
         self.create_timer(0.05, self._integrate)   # 20Hz 位姿
         self.create_timer(0.10, self._publish_scan)  # 10Hz 雷达，和真车同频
         self.create_timer(1.0, self._publish_voltage)
-        self.get_logger().info('FOLLOW_SIM_READY (虚拟车，不是真车)')
+        self.create_timer(1.0, self._publish_static_tf)
+        self._publish_static_tf()
+        self.get_logger().info('FOLLOW_SIM_READY (虚拟车，不是真车；雷达 %d 束)' % self.beams)
 
     def _on_param(self, params):
         for p in params:
@@ -87,12 +104,11 @@ class KinematicsNode(Node):
             self._y += v * math.sin(self._yaw) * dt
             self._yaw = (self._yaw + w * dt + math.pi) % TAU - math.pi
             x, y, yaw = self._x, self._y, self._yaw
-            v, w = self._v, self._w
 
         m = Odometry()
         m.header.stamp = self.get_clock().now().to_msg()
-        m.header.frame_id = 'odom'
-        m.child_frame_id = 'base_link'
+        m.header.frame_id = self.frames['odom_frame_id']
+        m.child_frame_id = self.frames['base_frame_id']
         m.pose.pose.position.x, m.pose.pose.position.y = x, y
         m.pose.pose.orientation.z = math.sin(yaw / 2.0)
         m.pose.pose.orientation.w = math.cos(yaw / 2.0)
@@ -101,8 +117,8 @@ class KinematicsNode(Node):
 
         t = TransformStamped()
         t.header.stamp = m.header.stamp
-        t.header.frame_id = 'odom'
-        t.child_frame_id = 'base_link'
+        t.header.frame_id = self.frames['odom_frame_id']
+        t.child_frame_id = self.frames['base_frame_id']
         t.transform.translation.x, t.transform.translation.y = x, y
         t.transform.rotation.z, t.transform.rotation.w = m.pose.pose.orientation.z, m.pose.pose.orientation.w
         # TransformBroadcaster 底层就是往 /tf 发这一条 TFMessage；
@@ -110,6 +126,20 @@ class KinematicsNode(Node):
         tf_msg = TFMessage()
         tf_msg.transforms = [t]
         self.pub_tf.publish(tf_msg)
+
+    def _publish_static_tf(self):
+        """原厂静态 TF 的仿真替身：来源和可信度写在 sim_vehicle.json 里。"""
+        stamp = self.get_clock().now().to_msg()
+        msg = TFMessage()
+        for item in self.static_transforms:
+            t = TransformStamped()
+            t.header.stamp = stamp
+            t.header.frame_id = item['parent']
+            t.child_frame_id = item['child']
+            t.transform.translation.x = float(item['x_m'])
+            t.transform.rotation.w = 1.0
+            msg.transforms.append(t)
+        self.pub_tf_static.publish(msg)
 
     def _publish_voltage(self):
         # 边跑边掉电，且负载越大掉越快 —— 为的是能测真车那段电压锁逻辑
@@ -128,18 +158,19 @@ class KinematicsNode(Node):
         dx, dy = px - x, py - y
         rng = random.Random()
 
+        inc = TAU / self.beams
         scan = LaserScan()
         scan.header.stamp = self.get_clock().now().to_msg()
-        scan.header.frame_id = 'laser_frame'
-        scan.angle_min = 0.0
-        scan.angle_max = TAU
-        scan.angle_increment = TAU / BEAMS
+        scan.header.frame_id = self.frames['scan_frame_id']
+        scan.angle_min = self.scan_angle_min
+        scan.angle_max = self.scan_angle_min + (self.beams - 1) * inc
+        scan.angle_increment = inc
         scan.scan_time = 0.1
-        scan.range_min = 0.12
-        scan.range_max = 12.0
+        scan.range_min = self.scan_range_min
+        scan.range_max = self.scan_range_max
         ranges = []
-        for i in range(BEAMS):
-            phi = yaw + i * scan.angle_increment
+        for i in range(self.beams):
+            phi = yaw + scan.angle_min + i * inc
             ux, uy = math.cos(phi), math.sin(phi)
             along = dx * ux + dy * uy
             if along <= 0.0 or along > scan.range_max:
@@ -160,7 +191,7 @@ def main(args=None):
     rclpy.init(args=args)
     try:
         node = KinematicsNode()
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         get_logger('follow_sim').error(str(exc))
         rclpy.try_shutdown()
         return 2

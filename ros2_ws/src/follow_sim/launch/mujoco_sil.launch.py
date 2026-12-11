@@ -32,12 +32,15 @@ def _nodes(context):
     def value(name):
         return LaunchConfiguration(name).perform(context)
 
+    vehicle_config = value('vehicle_config')
     return [
         Node(package='follow_sim', executable='mujoco_world', output='screen',
              parameters=[{'world_file': value('world_file') or _repo_sim_xml(),
+                          'vehicle_config': vehicle_config,
                           'person_x': float(value('person_x')),
                           'person_y': float(value('person_y'))}]),
-        Node(package='follow_sim', executable='mujoco_follow', output='screen'),
+        Node(package='follow_sim', executable='mujoco_follow', output='screen',
+             parameters=[{'vehicle_config': vehicle_config}]),
     ]
 
 
@@ -45,6 +48,8 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('world_file', default_value='',
                               description='空 = 自动找仓库根目录的 sim/car.xml'),
+        DeclareLaunchArgument('vehicle_config', default_value='',
+                              description='空 = 用包内安装的 config/sim_vehicle.json'),
         DeclareLaunchArgument('person_x', default_value='2.0'),
         DeclareLaunchArgument('person_y', default_value='0.0'),
         OpaqueFunction(function=_nodes),

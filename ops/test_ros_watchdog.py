@@ -57,12 +57,14 @@ try:
         bridge.on_battery_voltage(SimpleNamespace(data=11.4))
         bridge.odometry = (time.monotonic(), 0., 0.)
         messages.clear()
-        arm_id = bridge.arm()
+        reverse = trial % 2 == 1
+        arm_id = bridge.arm(manual=True) if reverse else bridge.arm()
+        forward, turn = (-.04, -.1) if reverse else (.07, .1)
         started = time.monotonic()
-        bridge.accept({'active': True, 'plan_at': started, 'arm_id': arm_id, 'forward_mps': .07, 'turn_rad_s': .1})
+        bridge.accept({'active': True, 'plan_at': started, 'arm_id': arm_id, 'forward_mps': forward, 'turn_rad_s': turn})
         spin_for(.42)
-        moving = [sample for sample in messages if sample[1] > 0]
-        assert moving, 'Test topic did not observe nonzero test data'
+        moving = [sample for sample in messages if sample[1:] == (forward, turn)]
+        assert moving, 'Test topic did not observe the signed drive command'
         zeros = [at for at, v, w in messages if at > moving[-1][0] and v == 0 and w == 0]
         assert zeros and not bridge.active
         assert bridge.stop_reason == '指令看门狗超时'
@@ -70,7 +72,8 @@ try:
         spin_for(.013 * (trial % 3))
     jitter = max(abs((b - a) * 1000 - 50.) for a, b in zip(timer_calls, timer_calls[1:]))
     result = {'scope': 'ROS loop timing on isolated /codex_validation/cmd_vel; no chassis motion',
-              'watchdog_s': COMMAND_TIMEOUT_S, 'trials': len(elapsed), 'zero_observed_ms': elapsed,
+              'watchdog_s': COMMAND_TIMEOUT_S, 'trials': len(elapsed), 'manual_reverse_trials': len(elapsed)//2,
+              'zero_observed_ms': elapsed,
               'actuator_sha256': hashlib.sha256(implementation.read_bytes()).hexdigest(),
               'timer_intervals': len(timer_calls) - 1, 'timer_period_ms': 50.,
               'max_timer_jitter_ms': jitter, 'passed_100ms_jitter': jitter < 100,

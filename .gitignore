@@ -8,6 +8,7 @@ MUJOCO_LOG.TXT
 .DS_Store
 releases/
 /runs/
+output/field-evaluation/
 models/*_source.pth
 validation/*.jsonl
 .pytest_cache/

@@ -93,6 +93,28 @@ def test_stale_battery_or_odometry_cannot_report_ready_or_allow_motion(actuator)
         bridge.accept({'active': True, 'plan_at': clock[0], 'arm_id': bridge.arm_id, 'forward_mps': .1, 'turn_rad_s': 0.})
 
 
+def test_only_manual_lease_can_reverse_and_its_watchdog_remains_active(actuator):
+    bridge, clock = actuator
+    command = dict(active=True, arm_id=bridge.arm(), plan_at=clock[0], forward_mps=-.04, turn_rad_s=0.)
+    with pytest.raises(ValueError):
+        bridge.accept(command)
+    command['arm_id'] = bridge.arm(manual=True)
+    for forward, turn in ((-.05, 0.), (.09, 0.), (0., .22)):
+        with pytest.raises(ValueError):
+            bridge.accept(dict(command, forward_mps=forward, turn_rad_s=turn))
+    bridge.accept(command)
+    bridge.tick()
+    assert bridge.publisher.messages[-1] == (-.04, 0.)
+    clock[0] += .3
+    bridge.tick()
+    assert bridge.publisher.messages[-1] == (0., 0.)
+    bridge.stop()
+    with pytest.raises(RuntimeError):
+        bridge.accept(dict(command, plan_at=clock[0]))
+    with pytest.raises(ValueError):
+        bridge.accept(dict(command, arm_id=bridge.arm(), plan_at=clock[0]))
+
+
 def test_arm_and_stop_accept_empty_http_bodies(actuator):
     import http.client
     import json
