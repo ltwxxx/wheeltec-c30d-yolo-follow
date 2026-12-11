@@ -11,7 +11,7 @@ ros2_ws/src/
 ├── follow_sim/             差速运动学 SIL（sim_node）与 MuJoCo SIL（mujoco_world / mujoco_follow）
 ```
 
-`src/follow_actuator.py`、`src/follow_sensors.py` 仅保留兼容入口。现有发布包通过 `src/follow_bridges/` 携带同一份节点实现。
+`src/follow_actuator.py`、`src/follow_sensors.py` 仅保留兼容入口。ROS 桥实现只维护在 `ros2_ws/src/follow_bridges/follow_bridges/`；发布器从活动包目录读取源码，并将文件映射到现有车端的 `follow_bridges/` 目录。
 
 ## 构建
 

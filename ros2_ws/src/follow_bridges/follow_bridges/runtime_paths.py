@@ -16,9 +16,9 @@ def resource_root():
         return Path(get_package_share_directory("follow_bridges")) / "resources"
     except Exception:
         module_dir = Path(__file__).resolve().parent
-        if module_dir.name == "follow_bridges" and ((module_dir.parent / "pyproject.toml").is_file()
-                                                   or (module_dir.parent.parent / "pyproject.toml").is_file()):
-            return module_dir.parent.parent if (module_dir.parent / "pyproject.toml").is_file() else module_dir.parent
+        for parent in module_dir.parents:
+            if (parent / "pyproject.toml").is_file():
+                return parent
         if (module_dir.parent / "follow_settings.json").is_file():
             return module_dir.parent
         raise RuntimeError("无法定位 follow_bridges 资源目录")

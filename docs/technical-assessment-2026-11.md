@@ -1,5 +1,7 @@
 # 技术评估：wheeltec-c30d-yolo-follow 与工业级嵌入式机器人软件的差距
 
+> 状态注记（2026-12-11）：本报告中的桥接源码双份布局描述反映报告编写时的仓库状态。此后已删除 `src/follow_bridges/` 副本；当前唯一源码位于 `ros2_ws/src/follow_bridges/follow_bridges/`，发布器仍将其复制为车端平铺布局。以下评估细节保留原报告快照。
+
 调研范围：全文读完 `src/`（14 模块，约 2200 行）、`config/`、`docs/architecture.md`、`docs/IMPLEMENTATION.md`、`docs/tuning-guide.md`、`docs/deployment.md`、`tests/`、`ops/`（systemd 单元、开机监督、发布器）、`requirements/`、`validation/`、`web/templates/follow.html`。另核对了当前分支 `feat/ros2-package` 上的迁移进展：`ros2_ws/src/follow_bridges`（正式 `ament_python` 包）、`follow_bringup`（组合 launch）和 `follow_sim`（S1 运动学仿真）。2026-11-26 在 Docker Linux ARM64 ROS 2 Humble 中完成三包构建与 SIL 验收，主机回归为 `50 passed, 2 skipped`；2026-11-27 完成参考节点电池契约对齐后为 `54 passed, 2 skipped`。未连接真车，详见 `docs/ros2-packages.md`。除特别标注外，后文 `src/follow_*.py` 行号对应评估时版本；当前 ROS 桥实现位于 `src/follow_bridges/` 与 `ros2_ws/src/follow_bridges/`。
 
 **总体判断**：这不是"玩具脚本"级别。它有明显高于业余项目的工程自觉——控制环与感知环解耦、执行器侧独立看门狗、配置范围校验、可复现发布包、真实验收数据，而且已经把"HTTP 桥 + 非 ROS 节点"识别为过渡形态并在用 strangler-fig 逐阶段替换（正式桥包化 + bringup + S1 仿真已验证）。但它的**实时性与故障隔离上限仍受当前进程模型约束**，且**安全体系停留在"软件约定"层面，缺少硬件回路与独立保护通道**。按工业标准衡量，大致处于"实验室可演示 / 产品化前夜"的位置。

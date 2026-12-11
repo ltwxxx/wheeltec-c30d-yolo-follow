@@ -55,7 +55,7 @@ flowchart LR
 └── .github/              CI、Issue 与 Pull Request 模板
 ```
 
-`src/` 保持应用模块平铺；`src/follow_bridges/` 是供旧发布布局使用的 ROS 节点实现副本，活动 ROS 包位于 `ros2_ws/src/follow_bridges/`。`ros2_ws/build/`、`install/` 和 `log/` 是本地产物，不属于源代码。
+`src/` 保持应用模块平铺；ROS 节点的唯一源码位于 `ros2_ws/src/follow_bridges/follow_bridges/`。发布器从这里复制桥接模块，并继续生成旧版平铺运行目录。`ros2_ws/build/`、`install/` 和 `log/` 是本地产物，不属于源代码。
 
 ## 开发命令
 

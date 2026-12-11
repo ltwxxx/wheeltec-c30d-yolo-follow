@@ -46,13 +46,13 @@ Tests, documentation, model binaries, configuration data, and third-party source
 
 ### Phase 1: remove the exact ROS bridge source duplicate
 
-Use `ros2_ws/src/follow_bridges/follow_bridges/` as the single checked-in source of truth. Update `ops/build_release.py` to package those files under the existing flat runtime path `follow_bridges/`. Remove the byte-identical `src/follow_bridges/` copy. Keep the compatibility entry points `src/follow_actuator.py` and `src/follow_sensors.py` unchanged.
+Use `ros2_ws/src/follow_bridges/follow_bridges/` as the single checked-in source of truth. Update `ops/build_release.py` to package those files under the existing flat runtime path `follow_bridges/`. Remove the byte-identical `src/follow_bridges/` copy. Keep the compatibility entry points `src/follow_actuator.py` and `src/follow_sensors.py` unchanged. `src/follow_settings.py`, `src/battery_state.py`, and `src/lidar_geometry.py` become short imports of the matching ROS package modules; `src/follow_bridges/__init__.py` is a source-checkout path shim only.
 
 Replace the test that compares the two source copies with checks that the active ROS package is the release input and that the extracted archive contains the same bytes at each legacy runtime path. The runtime archive's path layout and imported behavior must remain unchanged. This phase removes 1,184 duplicated lines without changing bridge logic.
 
 ### Phase 2: audit and consolidate repeated implementation
 
-Build a feature-to-contract inventory from Flask routes, template actions, ROS interfaces, configuration keys, service scripts, and simulation commands. Use code similarity and import/call graphs to identify actual duplicate behavior. Consolidate only blocks with matching validation, error, timing, and state semantics behind shared helpers. Prioritize repeated request parsing, status serialization, and presentation utilities where the repository demonstrates duplication; do not rewrite the perception, tracking, motion, mapping, or safety algorithms merely to make them shorter.
+Build a feature-to-contract inventory from Flask routes, template actions, ROS interfaces, configuration keys, service scripts, and simulation commands. Use code similarity and import/call graphs to identify actual duplicate behavior. Consolidate only blocks with matching validation, error, timing, and state semantics behind shared helpers. The first simulation helper extracted is the shared orange-target detector and pose clamp used by three MuJoCo lessons. Do not rewrite the perception, tracking, motion, mapping, or safety algorithms merely to make them shorter.
 
 For each subsystem, preserve a before/after contract table and make one bounded change at a time. A file split without a net reduction does not count toward the target. Keep tests and add only targeted tests where existing coverage does not capture a public contract or safety invariant.
 

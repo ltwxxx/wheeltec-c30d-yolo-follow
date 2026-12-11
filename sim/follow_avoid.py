@@ -23,10 +23,9 @@ import time
 
 import mujoco
 import numpy as np
+from follow_helpers import CAR_Z, FY, H, MIN_PIXELS, PERSON_Z, W, clamp_car, clamp_person, find_person
 
 XML = os.path.join(os.path.dirname(os.path.abspath(__file__)), "car.xml")
-W, H = 320, 240            # 摄像头分辨率
-FY = (H / 2) / math.tan(math.radians(65.0 / 2))   # 镜头焦距（像素）
 
 TARGET = 0.45              # 想保持的间距（米）
 KP_SPEED = 3.0             # 距离每差 1 米，补多少轮速
@@ -52,22 +51,10 @@ SIDE_SAFE = 0.30           # 侧面比这更近：贴着障碍了，往外让
 CREEP_SPEED = 1.0          # 绕障时允许的最大前进轮速
 STOP_CLEAR = 0.35          # 比它更近就原地转，不再往前蹭
 
-PERSON_Z = 0.61
-CAR_Z = 0.09
 
-MIN_PIXELS = 20            # 少于这么多橙色像素就当没看见
 CONTROL_DT = 1 / 30.0      # 视觉只跑 30 帧/秒，物理在两次之间补步
 
 
-def find_person(img):
-    """在摄像头画面里找橙色的人。返回 (方位弧度, 像素数)；看不见时方位为 None。"""
-    r = img[..., 0].astype(int)
-    g = img[..., 1].astype(int)
-    mask = (r > 90) & (r - g > 35)
-    xs = np.nonzero(mask)[1]
-    if xs.size < MIN_PIXELS:
-        return None, xs.size
-    return -math.atan((xs.mean() - W / 2) / FY), xs.size
 
 
 def scan(model, data, site_id, exclude_body, half_deg, step_deg):
@@ -168,25 +155,6 @@ def control(bearing, front_angle, front, left, right, pixels, cutoff):
     if abs(bearing) > DEADBAND_TURN:
         turn = max(-MAX_TURN, min(MAX_TURN, KP_TURN * bearing))
     return state, speed, turn, gap, False
-
-
-def clamp_person(data, per_q, per_v):
-    """人只能贴地拖着走：贴地、站直、不留速度。"""
-    data.qpos[per_q + 2] = PERSON_Z
-    data.qpos[per_q + 3:per_q + 7] = (1.0, 0.0, 0.0, 0.0)
-    data.qvel[per_v:per_v + 6] = 0.0
-
-
-def clamp_car(data, car_q, car_v):
-    """车也只能在地面上拖：保留位置和朝向，扶正、贴地。"""
-    w, x, y, z = data.qpos[car_q + 3:car_q + 7]
-    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
-    data.qpos[car_q + 2] = CAR_Z
-    data.qpos[car_q + 3] = math.cos(yaw / 2)
-    data.qpos[car_q + 4:car_q + 6] = (0.0, 0.0)
-    data.qpos[car_q + 6] = math.sin(yaw / 2)
-    data.qvel[car_v + 2] = 0.0
-    data.qvel[car_v + 3:car_v + 5] = 0.0
 
 
 def show(value, cutoff):
