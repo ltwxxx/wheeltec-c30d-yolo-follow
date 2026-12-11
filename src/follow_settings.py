@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 from runtime_paths import config_path
 
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 TRIAL_BODY_CLEARANCE_M = 0.10
 TELEOP_FORWARD_MPS = 0.07
 TELEOP_REVERSE_MPS = 0.04

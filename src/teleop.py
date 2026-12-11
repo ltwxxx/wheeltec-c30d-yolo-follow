@@ -4,7 +4,6 @@ import math
 import secrets
 
 from follow_settings import TELEOP_FORWARD_MPS, TELEOP_REVERSE_MPS, TELEOP_TURN_RAD_S
-from multimodal import clearance_reason
 
 
 INPUT_TIMEOUT = .22
@@ -35,8 +34,6 @@ def drive_unavailable(frame, health, now, *, starting=False):
         return '等待新的里程计数据'
     if not frame or not finite(frame.get('captured_at')) or not 0 <= now - frame['captured_at'] <= VIDEO_TIMEOUT:
         return '车头画面已过期'
-    if not finite(frame.get('scan_at')) or not 0 <= now - frame['scan_at'] <= .25 or not frame.get('sectors'):
-        return '等待新的四向雷达数据'
     return ''
 
 
@@ -143,16 +140,11 @@ class Teleop:
         reason = drive_unavailable(frame, health, now)
         if now - self.view_at > VIDEO_TIMEOUT:
             reason = '浏览器画面已过期'
-        forward, turn = self.axes
-        sectors = (frame or {}).get('sectors')
-        if forward and not reason:
-            reason = clearance_reason('forward' if forward > 0 else 'rear', sectors)
-        if turn and not reason:
-            reason = clearance_reason('left' if turn > 0 else 'right', sectors)
         if reason:
             self.blocked = True
             self.reason = reason + '，松键后重试'
             return 0., 0.
+        forward, turn = self.axes
         speed = TELEOP_FORWARD_MPS if forward > 0 else TELEOP_REVERSE_MPS
         self.reason = '手动驾驶中'
         return forward * min(speed, health['available_forward_mps']), turn * TELEOP_TURN_RAD_S

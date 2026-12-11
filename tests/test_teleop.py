@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from teleop import INPUT_TIMEOUT, OdomTrail, Teleop
+from teleop import INPUT_TIMEOUT, OdomTrail, Teleop, drive_unavailable
 
 
 def scene(now):
@@ -26,8 +26,10 @@ def begin(now, axes):
     ((1, 0), (.07, 0.)), ((-1, 0), (-.04, 0.)), ((0, 1), (0., .15)),
     ((0, -1), (0., -.15)), ((1, 1), (.07, .15)), ((-1, -1), (-.04, -.15)),
 ])
-def test_keys_respect_signed_limits_and_deadman(axes, expected):
+def test_nearby_obstacles_do_not_override_manual_keys_or_deadman(axes, expected):
     drive, cmd, frame, health = begin(10., axes)
+    for sector in frame['sectors'].values():
+        sector['clearance_m'] = .01
     assert drive.velocity(frame, health, 10.01) == expected
     assert drive.velocity(frame, health, 10.+INPUT_TIMEOUT+.001) == (0., 0.)
     assert drive.token is None
@@ -35,19 +37,24 @@ def test_keys_respect_signed_limits_and_deadman(axes, expected):
         drive.input(dict(cmd, seq=2), 10.24)
 
 
-@pytest.mark.parametrize('failure', ['rear_obstacle', 'turn_obstacle', 'incomplete', 'stale_scan', 'stale_odom',
-                                     'low_battery', 'unseen_frame', 'stale_display'])
-def test_reverse_requires_current_video_and_clear_swept_space(failure):
+@pytest.mark.parametrize('radar', [
+    {}, {'scan_at': 10., 'sectors': None},
+    {'scan_at': 10., 'sectors': {'rear': {'covered_bins': 3, 'clearance_m': .02}}},
+    {'scan_at': 1., 'sectors': {'rear': {'covered_bins': 18, 'clearance_m': .8}}},
+])
+def test_manual_takeover_and_driving_with_missing_partial_or_stale_scan(radar):
+    drive, _, _, health = begin(10., (-1, 1))
+    frame = dict(observation_id='first', captured_at=10., **radar)
+    assert drive_unavailable(frame, health, 10.05, starting=True) == ''
+    assert drive.velocity(frame, health, 10.05) == (-.04, .15)
+
+
+@pytest.mark.parametrize('failure', ['stale_camera', 'stale_odom', 'low_battery', 'unseen_frame', 'stale_display'])
+def test_manual_drive_stops_for_video_chassis_and_power_faults(failure):
     drive, cmd, frame, health = begin(10., (-1, 1))
     now = 10.05
-    if failure == 'rear_obstacle':
-        frame['sectors']['rear']['clearance_m'] = .2
-    elif failure == 'turn_obstacle':
-        frame['sectors']['left']['clearance_m'] = .2
-    elif failure == 'incomplete':
-        frame['sectors']['rear']['covered_bins'] = 14
-    elif failure == 'stale_scan':
-        frame['scan_at'] -= .3
+    if failure == 'stale_camera':
+        frame['captured_at'] -= .4
     elif failure == 'stale_odom':
         health['odometry']['age_s'] = .35
     elif failure == 'low_battery':

@@ -340,9 +340,8 @@ def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, mon
         calls.append((path, payload))
         return health if path == '/health' else {'arm_id': 'manual-test', 'ok': True}
     monkeypatch.setattr(viewer, 'actuator_request', bridge)
-    viewer.passage.frame = dict(captured_at=now, scan_at=now, observation_id='exact-frame', jpeg='YWJj',
-                                sectors={s: dict(clearance_m=1., covered_bins=18)
-                                         for s in ('front', 'rear', 'left', 'right')})
+    viewer.passage.frame = dict(captured_at=now, scan_at=0., observation_id='exact-frame', jpeg='YWJj',
+                                sectors=None)
     assert client.get('/teleop').status_code == 200 and calls == []
     response = client.get('/teleop/frame.jpg')
     assert response.data == b'abc' and response.headers['X-Frame-Id'] == 'exact-frame'
@@ -350,6 +349,10 @@ def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, mon
     def start():
         return client.post('/teleop/start', json={'start_status': client.get('/teleop/state').json['start_status']})
     token = start().json['token']
+    # A new scan sees an obstacle in every direction after manual takeover.
+    viewer.passage.frame.update(scan_at=now, sectors={
+        side: dict(clearance_m=.01, covered_bins=18) for side in ('front', 'rear', 'left', 'right')
+    })
     command = dict(token=token, frame='exact-frame', seq=1, forward=-1, turn=1)
     assert start().status_code == 409
     status = client.get('/status').json
