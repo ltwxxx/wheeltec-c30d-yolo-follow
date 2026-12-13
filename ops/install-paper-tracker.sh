@@ -7,7 +7,7 @@ units="$HOME/.config/systemd/user"
 mkdir -p "$dest/templates" "$units"
 python3 -m venv "$dest/venv"
 "$dest/venv/bin/python" -m pip install -r "$repo/requirements/paper-tracking.txt"
-for module in paper_stream paper_tracking paper_motion edge_detector follow_settings runtime_paths; do
+for module in paper_stream paper_dataset paper_tracking paper_motion edge_detector follow_settings runtime_paths; do
     install -m 644 "$repo/src/$module.py" "$dest/$module.py"
 done
 install -m 644 "$repo/web/templates/paper.html" "$dest/templates/paper.html"

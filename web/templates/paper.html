@@ -8,7 +8,7 @@
     :root { color-scheme: light; --ink:#1c3028; --muted:#54685f; --line:#cfdacf; }
     * { box-sizing:border-box; }
     body { margin:0; background:#edf1eb; color:var(--ink); font:16px/1.55 "Segoe UI","Microsoft YaHei",sans-serif; }
-    main { width:min(100% - 32px, 900px); margin:28px auto; }
+    main { width:min(100% - 32px, 1340px); margin:24px auto; }
     a { color:#226249; text-underline-offset:3px; }
     header, .status { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:12px; }
     h1 { font-size:clamp(25px,4vw,38px); letter-spacing:-.035em; margin:16px 0; }
@@ -23,13 +23,38 @@
     dl div { background:#f8faf7; padding:12px 16px; }
     dt,.note { color:var(--muted); font-size:14px; }
     dd { margin:2px 0 0; font-size:24px; font-weight:650; font-variant-numeric:tabular-nums; }
-    @media(max-width:540px) { dl { grid-template-columns:repeat(2,1fr); } main { margin-top:16px; } }
+    .workspace { display:grid; grid-template-columns:1fr 1fr; gap:22px; align-items:start; }
+    .workspace>section { min-width:0; }
+    .tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .tools button, select, .download { border:1px solid #aabdb1; border-radius:8px; font:inherit; font-size:14px; padding:8px 12px; background:white; color:var(--ink); }
+    .tools .primary { background:#185b43; border-color:#185b43; color:white; }
+    .tools .stop { color:white; background:#a3361e; border-color:#a3361e; }
+    .tools button:hover:not(:disabled), .download:hover { filter:brightness(.93); }
+    button:disabled, a[aria-disabled=true] { cursor:default; opacity:.48; pointer-events:none; }
+    .panel { background:white; padding:16px; border-radius:12px; border:1px solid var(--line); }
+    .panel h2 { margin:0; font-size:19px; }
+    .row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+    .bar { border-top:1px solid var(--line); margin:14px 0 10px; padding-top:12px; }
+    #count { color:#1c5c46; font-weight:600; font-variant-numeric:tabular-nums; }
+    #count, .panel p { margin:9px 0 0; font-size:14px; }
+    .review { margin:12px 0; border-radius:8px; overflow:hidden; background:#172921; }
+    canvas { display:block; width:100%; cursor:crosshair; touch-action:none; }
+    #empty { color:#d7e6dd; padding:42px 12px; text-align:center; }
+    #errors { color:#9f3d18; overflow-wrap:anywhere; }
+    #errors:empty { display:none; }
+    #sampleInfo, #page { font-size:14px; color:var(--muted); font-variant-numeric:tabular-nums; }
+    .download { white-space:nowrap; text-decoration:none; color:#185b43; font-weight:600; }
+    [hidden] { display:none !important; }
+    @media(max-width:1000px) { main { max-width:680px; } .workspace { grid-template-columns:1fr; gap:10px; } }
+    @media(max-width:540px) { dl { grid-template-columns:repeat(2,1fr); } main { margin-top:16px; } .panel { padding:12px; } .tools button,select { padding:7px 9px; } }
   </style>
 </head>
 <body>
   <main>
     <a href="http://127.0.0.1:8769/">← 返回小车控制台</a>
-    <header><h1>纸团高速追踪</h1><button id="toggle" type="button">定格看框</button></header>
+    <header><h1>纸团高速追踪</h1><div class="tools"><a href="#collection">采集与标注 ↓</a><button id="toggle" type="button">定格看框</button></div></header>
+    <div class="workspace">
+    <section aria-label="相机直播">
     <figure>
       <div class="screen">
         <img id="video" src="/stream.mjpg" alt="车头视角，显示纸团检测框、编号和最近的运动轨迹">
@@ -44,6 +69,48 @@
       <div><dt>单帧识别耗时</dt><dd id="time">—</dd></div>
     </dl>
     <p class="note">绿框是 YOLO 识别到的纸团，橙框是浅色运动候选，黄线是最近的轨迹。「定格看框」可查看过去 5 秒内最近一张有框画面，也可继续直播。</p>
+    </section>
+    <section class="panel" id="collection" aria-label="采集与标注">
+      <div class="row">
+        <h2>纸团数据集</h2>
+        <div class="tools">
+          <select id="split" aria-label="本轮用途"><option value="train">训练集</option><option value="val">验证集</option></select>
+          <button class="primary" id="record" disabled>开始采集</button>
+        </div>
+      </div>
+      <p class="note" id="progress">正在连接采集服务…</p>
+      <p id="count"></p>
+      <div class="row bar">
+        <div class="tools">
+          <select id="filter" aria-label="样本状态">
+            <option value="pending">待复核</option><option value="approved">已确认</option><option value="excluded">已排除</option>
+          </select>
+          <span id="page"></span>
+        </div>
+        <div class="tools">
+          <button id="prev" disabled>上一张</button><button id="next" disabled>下一张</button>
+        </div>
+      </div>
+      <div id="sampleInfo"></div>
+      <div class="review">
+        <canvas id="editor" hidden aria-label="原图标签编辑，拖动新增纸团框，点框删除"></canvas>
+        <div id="empty">正在读取样本…</div>
+      </div>
+      <div class="row" id="actions" hidden>
+        <div class="tools">
+          <button id="accept" class="primary">确认框</button><button id="background">确认空背景</button>
+          <button id="exclude">排除</button>
+        </div>
+        <div class="tools"><button id="undo">撤销</button><button id="clear">清空框</button></div>
+      </div>
+      <p class="note">在原图上拖动补框，点框删除。只标纸团，每个纸团一个框。换场景后再采验证集。</p>
+      <p id="errors" role="alert"></p>
+      <div class="row bar">
+        <span class="note" id="exportInfo">仅导出已确认样本 · 0 Paper</span>
+        <a id="download" class="download" aria-disabled="true" download>下载 YOLO 数据集</a>
+      </div>
+    </section>
+    </div>
   </main>
   <script>
     const get = id => document.getElementById(id);
@@ -131,6 +198,152 @@
       } finally { setTimeout(refresh, 400); }
     }
     refresh();
+
+    const canvas = get('editor'), ctx = canvas.getContext('2d'), filter = get('filter');
+    let data, item, photo, boxes = [], undo = [], anchor, at = 0, busy = false, started = false;
+    const api = async (path, body) => {
+      const options = {cache:'no-store', signal:AbortSignal.timeout(5000)};
+      if (body) Object.assign(options,{method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+      const response = await fetch('/dataset/'+path, options);
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error || '请求失败');
+      return value;
+    };
+    const total = () => filter.value==='approved' ? data.counts.train+data.counts.val : data.counts[filter.value];
+    function controls() {
+      get('prev').disabled = busy || at<=0;
+      get('next').disabled = busy || at+1>=total();
+      get('page').textContent = (item ? at+1 : 0)+' / '+total();
+      get('record').disabled = busy;
+      get('split').disabled = busy || data.active;
+      filter.disabled = busy;
+      get('accept').disabled = busy || !boxes.length;
+      get('background').disabled = busy || !!boxes.length;
+      get('undo').disabled = busy || !undo.length;
+      get('clear').disabled = busy || !boxes.length;
+      get('exclude').disabled = busy || filter.value==='excluded';
+    }
+    function renderStatus() {
+      const c = data.counts;
+      get('record').textContent = data.active ? '停止采集' : '开始采集';
+      get('record').classList.toggle('stop', data.active);
+      if (data.active) get('split').value = data.split;
+      get('progress').textContent = data.error || (data.active
+        ? '采集中 · 本轮 '+data.saved+' 张 · 剩余 '+data.remaining+' 秒 · 定格或关页后仍继续'
+        : (data.saved ? '上轮保存 '+data.saved+' 张 · ' : '')+'每轮最多 3 分钟或 240 张，自动去重并预标框');
+      get('count').textContent = '待复核 '+c.pending+'　训练 '+c.train+'　验证 '+c.val+'　纸团框 '+c.boxes;
+      const ready = c.train>0 && c.val>0;
+      const link = get('download');
+      if (ready) link.href = '/dataset/yolo.zip'; else link.removeAttribute('href');
+      link.setAttribute('aria-disabled',String(!ready));
+      get('exportInfo').textContent = ready ? '已确认 '+(c.train+c.val)+' 张，含空背景 '+c.backgrounds+' 张 · 0 Paper' : '确认训练和验证样本后可下载';
+      controls();
+    }
+    function paint(draft) {
+      if (!item) return;
+      const scale = canvas.width/item.width;
+      ctx.setTransform(scale,0,0,scale,0,0);
+      ctx.drawImage(photo,0,0);
+      const color = item.state==='approved' && !undo.length ? '#95ff53' : '#ffba37';
+      for (const [x,y,r,b] of (draft ? [...boxes,draft] : boxes)) {
+        ctx.lineWidth = 2; ctx.strokeStyle = '#10261b'; ctx.strokeRect(x,y,r-x,b-y);
+        ctx.lineWidth = 1; ctx.strokeStyle = color; ctx.strokeRect(x,y,r-x,b-y);
+      }
+      const src = {motion:'运动',yolo:'YOLO',white:'白色候选',scan:'场景',review:'人工复核'};
+      const label = item.source.split('+').map(k=>src[k]||k).join(' · ');
+      get('sampleInfo').textContent = '#'+item.id+' · '+(item.split==='train'?'训练':'验证')+' · '+boxes.length+' 个框 · '+(undo.length?'未保存':item.state==='approved'?'已确认':label);
+      controls();
+    }
+    async function loadItem() {
+      at = Math.max(0,Math.min(at,total()-1));
+      const result = await api('item?state='+filter.value+'&at='+at);
+      const img = new Image();
+      if (result.item) {
+        img.src = '/dataset/'+result.item.id+'.jpg';
+        await img.decode();
+      }
+      item = result.item; photo = img; boxes = item ? item.boxes.slice() : []; undo = []; anchor = null;
+      get('empty').hidden = !!item;
+      get('empty').textContent = filter.value==='pending' ? '暂时没有待复核的照片' : '当前分组暂无照片';
+      canvas.hidden = get('actions').hidden = !item;
+      get('sampleInfo').textContent = '';
+      if (item) {
+        canvas.width = item.width*3; canvas.height = item.height*3;
+        paint();
+      }
+    }
+    async function work(fn) {
+      if (busy) return;
+      busy = true;
+      if (data) controls();
+      try {
+        get('errors').textContent = '';
+        await fn();
+      } catch (err) {
+        get('errors').textContent = '操作未完成，'+err.message;
+      } finally {
+        busy = false;
+        if (data) renderStatus();
+      }
+    }
+    async function poll() {
+      if (!busy) {
+        try {
+          const current = await api('status');
+          if (!busy) {
+            data = current;
+            if (!started) {
+              if (!data.counts.pending && data.counts.train+data.counts.val) filter.value='approved';
+              started = true;
+              await work(loadItem);
+            } else if (!item && total()) await work(loadItem);
+            else renderStatus();
+          }
+        } catch {
+          get('progress').textContent='采集服务暂时断开，正在重连…';
+          get('record').disabled = true;
+        }
+      }
+      setTimeout(poll, 1500);
+    }
+    get('record').onclick = () => work(async () => {
+      const start = !data.active;
+      data = await api(start?'start':'stop',{split:get('split').value});
+      if (start && !undo.length) { filter.value='pending'; at=0; await loadItem(); }
+    });
+    filter.onchange = () => work(async () => { at=0; await loadItem(); });
+    for (const [id,d] of [['prev',-1],['next',1]]) get(id).onclick = () => work(async () => { at+=d; await loadItem(); });
+    for (const action of ['accept','background','exclude']) get(action).onclick = () => work(async () => {
+      data = await api(item.id+'/review',{action,version:item.version,boxes});
+      if (item.state==='approved' && action!=='exclude') at++;
+      await loadItem();
+    });
+    function point(e) {
+      const r = canvas.getBoundingClientRect();
+      return [Math.round(item.width*Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))),
+              Math.round(item.height*Math.max(0,Math.min(1,(e.clientY-r.top)/r.height)))];
+    }
+    const rect = ([x,y],[u,v]) => [Math.min(x,u),Math.min(y,v),Math.max(x,u),Math.max(y,v)];
+    canvas.onpointerdown = e => {
+      if (busy || !item || !e.isPrimary || e.button!==0) return;
+      anchor = point(e); canvas.setPointerCapture(e.pointerId);
+    };
+    canvas.onpointermove = e => { if (anchor && e.isPrimary) paint(rect(anchor,point(e))); };
+    canvas.onpointercancel = () => { anchor=null; paint(); };
+    canvas.onpointerup = e => {
+      if (!anchor || !e.isPrimary) return;
+      const [x,y,r,b] = rect(anchor,point(e)); anchor = null;
+      if (r-x>=2 && b-y>=2) {
+        undo.push(boxes.slice()); boxes.push([x,y,r,b]);
+      } else {
+        const index = boxes.findIndex(([l,t,u,v])=>x>=l && x<=u && y>=t && y<=v);
+        if (index!==-1) { undo.push(boxes.slice()); boxes.splice(index,1); }
+      }
+      paint();
+    };
+    get('undo').onclick = () => { boxes=undo.pop(); paint(); };
+    get('clear').onclick = () => { undo.push(boxes); boxes=[]; paint(); };
+    poll();
   </script>
 </body>
 </html>

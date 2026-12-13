@@ -16,6 +16,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from edge_detector import FloorObjectDetector
+from paper_dataset import PaperDataset, Recorder, register_dataset
 from paper_motion import PaperMotion
 from paper_tracking import PaperSearch, PaperTracker
 from runtime_paths import TEMPLATES_DIR
@@ -107,9 +108,10 @@ def rate(samples, value=None):
 
 
 class Pipeline:
-    def __init__(self, detector, source):
+    def __init__(self, detector, source, recorder=None):
         self.detector = detector
         self.source = source
+        self.recorder = recorder
         self.opener = build_opener(ProxyHandler({}))
         self.condition = threading.Condition()
         self.lease = 0.
@@ -123,8 +125,18 @@ class Pipeline:
         self.waiting_jpeg = jpeg(Image.new('RGB', (320, 240), '#192c27'))
 
     def start(self):
-        for task in (self.receive, self.process):
+        tasks = [self.receive, self.process]
+        if self.recorder:
+            tasks.append(self.recorder.run)
+        for task in tasks:
             threading.Thread(target=task, daemon=True, name=task.__name__).start()
+
+    def wake_camera(self):
+        with self.condition:
+            self.condition.notify_all()
+
+    def subscribed(self):
+        return self.lease > time.monotonic() or bool(self.recorder and self.recorder.active)
 
     def reset(self, error=''):
         with self.condition:
@@ -139,7 +151,7 @@ class Pipeline:
     def receive(self):
         while True:
             with self.condition:
-                self.condition.wait_for(lambda: self.lease > time.monotonic())
+                self.condition.wait_for(self.subscribed)
             try:
                 with self.opener.open(self.source, timeout=2) as stream:
                     if stream.headers.get_content_type() != 'multipart/x-mixed-replace':
@@ -148,7 +160,7 @@ class Pipeline:
                         seq, stamp, data = read_camera_frame(stream)
                         now = time.monotonic()
                         with self.condition:
-                            if now > self.lease:
+                            if not self.subscribed():
                                 break
                             if self.arrivals:
                                 _, last_seq, last_stamp = self.arrivals[-1]
@@ -187,7 +199,8 @@ class Pipeline:
                 sample_at = stamp * 1e-9
                 boxes = search.detect(image, sample_at)
                 inferred = time.monotonic()
-                tracks = tracker.update(boxes, image.size, sample_at, motion.candidates(image, sample_at))
+                moving = motion.candidates(image, sample_at)
+                tracks = tracker.update(boxes, image.size, sample_at, moving)
                 visible = [{'id': t.identifier, 'x': round(t.points[-1][1], 1), 'y': round(t.points[-1][2], 1),
                             'source': t.source, 'confidence': round(t.confidence, 3) if t.confidence is not None else None}
                            for t in tracks]
@@ -205,6 +218,8 @@ class Pipeline:
             with self.condition:
                 if epoch != self.epoch or now - received > .5:
                     continue
+                if self.recorder:
+                    self.recorder.offer(received, stamp, data, tracks, moving, image.height)
                 self.skipped += skipped
                 self.outputs.append((now, (inferred - started) * 1000, (now - received) * 1000, stamp * 1e-9))
                 self.error = ''
@@ -281,12 +296,16 @@ def main():
     parser.add_argument('--model', type=Path, required=True)
     parser.add_argument('--source', default='http://127.0.0.1:8769/camera/color.mjpg')
     parser.add_argument('--port', type=int, default=8770)
+    parser.add_argument('--data-dir', type=Path,
+                        default=Path.home()/'.local/share/wheeltec-paper-track/datasets')
     args = parser.parse_args()
     detector = CudaPaperDetector(args.model)
     detector.paper_candidates(Image.new('RGB', (320, 240)))
-    pipe = Pipeline(detector, args.source)
+    recorder = Recorder(PaperDataset(args.data_dir))
+    pipe = Pipeline(detector, args.source, recorder)
     pipe.start()
     app = Flask(__name__, template_folder=str(TEMPLATES_DIR))
+    register_dataset(app, recorder, pipe.wake_camera)
     app.add_url_rule('/', view_func=lambda: render_template('paper.html'), endpoint='page')
     app.add_url_rule('/status', view_func=pipe.status)
     app.add_url_rule('/snapshot.jpg', view_func=pipe.snapshot)
