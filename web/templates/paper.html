@@ -39,6 +39,7 @@
     #count, .panel p { margin:9px 0 0; font-size:14px; }
     .review { margin:12px 0; border-radius:8px; overflow:hidden; background:#172921; }
     canvas { display:block; width:100%; cursor:crosshair; touch-action:none; }
+    canvas.readonly { cursor:default; touch-action:auto; }
     #empty { color:#d7e6dd; padding:42px 12px; text-align:center; }
     #errors { color:#9f3d18; overflow-wrap:anywhere; }
     #errors:empty { display:none; }
@@ -52,7 +53,7 @@
 <body>
   <main>
     <a href="http://127.0.0.1:8769/">← 返回小车控制台</a>
-    <header><h1>纸团高速追踪</h1><div class="tools"><a href="#collection">采集与标注 ↓</a><button id="toggle" type="button">定格看框</button></div></header>
+    <header><h1>纸团高速追踪</h1><span id="modelLabel" class="note">正在确认模型…</span><div class="tools"><a href="#collection">采集与标注 ↓</a><button id="toggle" type="button">定格看框</button></div></header>
     <div class="workspace">
     <section aria-label="相机直播">
     <figure>
@@ -91,7 +92,10 @@
           <button id="prev" disabled>上一张</button><button id="next" disabled>下一张</button>
         </div>
       </div>
-      <div id="sampleInfo"></div>
+      <div class="row">
+        <div id="sampleInfo"></div>
+        <div class="tools"><button id="tryModel" type="button" class="primary" hidden>试识别这张</button></div>
+      </div>
       <div class="review">
         <canvas id="editor" hidden aria-label="原图标签编辑，拖动新增纸团框，点框删除"></canvas>
         <div id="empty">正在读取样本…</div>
@@ -103,7 +107,8 @@
         </div>
         <div class="tools"><button id="undo">撤销</button><button id="clear">清空框</button></div>
       </div>
-      <p class="note">在原图上拖动补框，点框删除。只标纸团，每个纸团一个框。换场景后再采验证集。</p>
+      <p class="note" id="editNote">在原图上拖动补框，点框删除。只标纸团，每个纸团一个框。换场景后再采验证集。</p>
+      <p class="note" id="trialNote" hidden>蓝框是当前模型对这张原图的预测。翻页可继续试识别，原有标注保持不变。</p>
       <p id="errors" role="alert"></p>
       <div class="row bar">
         <span class="note" id="exportInfo">仅导出已确认样本 · 0 Paper</span>
@@ -175,6 +180,10 @@
         if (!response.ok) throw new Error();
         const s = await response.json();
         if (revision !== current) return;
+        const model = s.model;
+        get('modelLabel').textContent = model
+          ? (model.paper_only ? '纸团专用' : '原五类')+' · '+model.width+'×'+model.height+' · 阈值 '+model.threshold.toFixed(2)+' · '+model.sha256.slice(0,8)
+          : 'YOLO26n · RTX 3090';
         statusFailures = 0;
         if (s.online && video.naturalWidth && !still.hidden) {
           video.hidden = false; still.hidden = true;
@@ -183,7 +192,8 @@
         }
         const labels = s.tracks.map(trackLabel);
         get('state').textContent = s.online ? (labels.join('、') || '画面中未识别到纸团') : '等待新画面';
-        get('detail').textContent = s.online ? '采样帧 #'+s.sequence+' · YOLO26n' : (s.error || '等待相机与电脑连接');
+        get('detail').textContent = s.online ? '采样帧 #'+s.sequence+' · YOLO26n'
+          : (s.error?.includes('Connection refused') ? '等待小车连接到 8769 相机隧道' : (s.error || '等待相机与电脑连接'));
         for (const [id,key] of [['camera','camera_fps'],['received','received_fps'],['tracked','tracked_fps']]) {
           get(id).textContent = s[key] ? s[key].toFixed(1) : '—';
         }
@@ -191,6 +201,7 @@
       } catch {
         if (revision === current) {
           get('state').textContent='追踪服务连接中断'; get('detail').textContent='正在重连'; clearMetrics();
+          get('modelLabel').textContent='正在确认模型…';
           if (++statusFailures >= 2 && Date.now() >= nextReconnect) {
             nextReconnect = Date.now() + 8000; reconnectStream();
           }
@@ -201,6 +212,8 @@
 
     const canvas = get('editor'), ctx = canvas.getContext('2d'), filter = get('filter');
     let data, item, photo, boxes = [], undo = [], anchor, at = 0, busy = false, started = false;
+    const trialPage = Number(new URLSearchParams(location.search).get('trial'));
+    let prediction = null;
     const api = async (path, body) => {
       const options = {cache:'no-store', signal:AbortSignal.timeout(5000)};
       if (body) Object.assign(options,{method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
@@ -215,6 +228,8 @@
       get('next').disabled = busy || at+1>=total();
       get('page').textContent = (item ? at+1 : 0)+' / '+total();
       get('record').disabled = busy;
+      get('tryModel').hidden = !item;
+      get('tryModel').disabled = busy;
       get('split').disabled = busy || data.active;
       filter.disabled = busy;
       get('accept').disabled = busy || !boxes.length;
@@ -244,6 +259,25 @@
       const scale = canvas.width/item.width;
       ctx.setTransform(scale,0,0,scale,0,0);
       ctx.drawImage(photo,0,0);
+      canvas.classList.toggle('readonly', !!prediction);
+      canvas.setAttribute('aria-label', prediction ? '原图试识别，蓝框为模型预测' : '原图标签编辑，拖动新增纸团框，点框删除');
+      get('actions').hidden = get('editNote').hidden = !!prediction;
+      get('trialNote').hidden = !prediction;
+      get('tryModel').textContent = prediction ? '查看标注' : '试识别这张';
+      const title = '#'+item.id+' · '+(item.split==='train'?'训练':'验证')+' · ';
+      if (prediction) {
+        for (const {xyxy:[x,y,r,b],confidence} of prediction.detections) {
+          ctx.lineWidth = 3; ctx.strokeStyle = '#072532'; ctx.strokeRect(x,y,r-x,b-y);
+          ctx.lineWidth = 1.5; ctx.strokeStyle = '#4cdbff'; ctx.strokeRect(x,y,r-x,b-y);
+          const top = y>=13 ? y-13 : Math.min(b+1,item.height-13);
+          const left = Math.min(x,item.width-28);
+          ctx.fillStyle = '#072532'; ctx.fillRect(left,top,28,12);
+          ctx.font = 'bold 9px sans-serif'; ctx.fillStyle = '#b5f3ff';
+          ctx.fillText(Math.round(confidence*100)+'%',left+2,top+9);
+        }
+        get('sampleInfo').textContent = title+'模型检出 '+prediction.detections.length+' 个 · '+prediction.model.sha256.slice(0,8);
+        return;
+      }
       const color = item.state==='approved' && !undo.length ? '#95ff53' : '#ffba37';
       for (const [x,y,r,b] of (draft ? [...boxes,draft] : boxes)) {
         ctx.lineWidth = 2; ctx.strokeStyle = '#10261b'; ctx.strokeRect(x,y,r-x,b-y);
@@ -251,10 +285,10 @@
       }
       const src = {motion:'运动',yolo:'YOLO',white:'白色候选',scan:'场景',review:'人工复核'};
       const label = item.source.split('+').map(k=>src[k]||k).join(' · ');
-      get('sampleInfo').textContent = '#'+item.id+' · '+(item.split==='train'?'训练':'验证')+' · '+boxes.length+' 个框 · '+(undo.length?'未保存':item.state==='approved'?'已确认':label);
+      get('sampleInfo').textContent = title+boxes.length+' 个框 · '+(undo.length?'未保存':item.state==='approved'?'已确认':label);
       controls();
     }
-    async function loadItem() {
+    async function loadItem(trial = !!prediction) {
       at = Math.max(0,Math.min(at,total()-1));
       const result = await api('item?state='+filter.value+'&at='+at);
       const img = new Image();
@@ -262,7 +296,10 @@
         img.src = '/dataset/'+result.item.id+'.jpg';
         await img.decode();
       }
+      const next = trial && result.item ? await api(result.item.id+'/predict', {}) : null;
       item = result.item; photo = img; boxes = item ? item.boxes.slice() : []; undo = []; anchor = null;
+      prediction = next;
+      get('trialNote').hidden = true; get('editNote').hidden = false;
       get('empty').hidden = !!item;
       get('empty').textContent = filter.value==='pending' ? '暂时没有待复核的照片' : '当前分组暂无照片';
       canvas.hidden = get('actions').hidden = !item;
@@ -293,9 +330,11 @@
           if (!busy) {
             data = current;
             if (!started) {
-              if (!data.counts.pending && data.counts.train+data.counts.val) filter.value='approved';
+              const trial = Number.isSafeInteger(trialPage) && trialPage>0 && data.counts.train+data.counts.val>0;
+              if ((!data.counts.pending || trial) && data.counts.train+data.counts.val) filter.value='approved';
+              if (trial) at = trialPage-1;
               started = true;
-              await work(loadItem);
+              await work(() => loadItem(trial));
             } else if (!item && total()) await work(loadItem);
             else renderStatus();
           }
@@ -309,9 +348,14 @@
     get('record').onclick = () => work(async () => {
       const start = !data.active;
       data = await api(start?'start':'stop',{split:get('split').value});
-      if (start && !undo.length) { filter.value='pending'; at=0; await loadItem(); }
+      if (start && !undo.length) { filter.value='pending'; at=0; await loadItem(false); }
     });
-    filter.onchange = () => work(async () => { at=0; await loadItem(); });
+    get('tryModel').onclick = () => work(async () => {
+      anchor = null;
+      prediction = prediction ? null : await api(item.id+'/predict', {});
+      paint();
+    });
+    filter.onchange = () => work(async () => { at=0; await loadItem(false); });
     for (const [id,d] of [['prev',-1],['next',1]]) get(id).onclick = () => work(async () => { at+=d; await loadItem(); });
     for (const action of ['accept','background','exclude']) get(action).onclick = () => work(async () => {
       data = await api(item.id+'/review',{action,version:item.version,boxes});
@@ -325,7 +369,7 @@
     }
     const rect = ([x,y],[u,v]) => [Math.min(x,u),Math.min(y,v),Math.max(x,u),Math.max(y,v)];
     canvas.onpointerdown = e => {
-      if (busy || !item || !e.isPrimary || e.button!==0) return;
+      if (busy || prediction || !item || !e.isPrimary || e.button!==0) return;
       anchor = point(e); canvas.setPointerCapture(e.pointerId);
     };
     canvas.onpointermove = e => { if (anchor && e.isPrimary) paint(rect(anchor,point(e))); };

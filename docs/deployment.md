@@ -10,6 +10,8 @@
 
 车端页面模式会尝试上次连接成功的地址以及 Windows 解析到的 `wheeltec.local` 地址，最后尝试原有的固定地址。每次连接都核对原有 SSH 主机密钥。
 
+网线直连时，小车有时只返回带接口编号的 IPv6 链路本地地址。此时 `watch-robot-ui.sh` 使用 `ops/relay-robot-ssh.ps1` 在 Windows 对应网卡上连接 SSH。WSL 仍负责校验主机密钥、认证和回环端口转发。中继只转发标准输入输出，无需开放新的监听端口。更换网卡后可用 `[System.Net.Dns]::GetHostAddresses('wheeltec.local')` 查看当前接口编号。
+
 小车开机会自行启动相机、雷达、底盘桥和推理服务，跟随处于待机。控制电脑登录 Windows 后，计划任务 `Wheeltec Follow Console` 持续等待小车上线。相机、对齐深度、雷达和底盘就绪后，任务打开本机控制页。小车重启或连接中断后会自动重连。计划任务每五分钟补一次启动，已经运行时忽略重复触发。
 
 连接脚本保留现有安装的主机、用户和路径设置，移到其他电脑前需要相应调整。密码和私钥不入库。
@@ -29,6 +31,34 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8770:127.0.0.1:8770 USER@GPU_PC_
 ```
 
 两台电脑各自在浏览器打开本机的 8770 页面。第二台电脑只需 SSH 客户端与浏览器，每台都可以独立定格。
+
+### 纸团专用模型与照片试识别
+
+页面顶部显示正在运行的模型、输入尺寸、识别阈值和 SHA-256 前八位。`GET /status` 中的 `model` 提供完整校验值、类别编号和执行后端。相机断线时模型可以继续试识别本机数据集里的原图。
+
+在「纸团数据集」选择已有照片，点「试识别这张」。蓝框和置信度来自当前模型的整帧推理。翻页时会重新识别，点「查看标注」切回编辑器。可以用 [第 1 张已确认照片](http://127.0.0.1:8770/?trial=1#collection) 直接进入，`trial` 从 1 开始计数。`POST /dataset/<id>/predict` 接收空 JSON 对象，仅读取原图，预测不写入标签或直播轨迹。
+
+默认服务使用原五类模型，纸团编号 2，保留局部放大查找。单类模型使用 `--paper-only`、`0 Paper`、整帧推理及 0.45 阈值。两者均保留运动候选和短时轨迹。单类权重在本地训练和部署，仓库不包含这份权重。车端五类模型保持原样。
+
+在已经安装追踪服务的 Ubuntu-F 中确认采集已停止，把 `model` 改为实际的固定尺寸 FP32 ONNX 路径，确保模型导出时设置 `end2end=False`。切换前核实文件校验值和类别信息。
+
+```bash
+model=/path/to/paper-512x384.onnx
+dest="$HOME/.local/share/wheeltec-paper-track"
+unit=wheeltec-paper-tracker.service
+dir="$HOME/.config/systemd/user/$unit.d"
+mkdir -p "$dir"
+install -m 644 "$model" "$dest/paper-only-512x384.onnx"
+cat > "$dir/20-paper-only.conf" <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=%h/.local/share/wheeltec-paper-track/venv/bin/python -u %h/.local/share/wheeltec-paper-track/paper_stream.py --model %h/.local/share/wheeltec-paper-track/paper-only-512x384.onnx --paper-only
+UNIT
+systemctl --user daemon-reload
+systemctl --user restart "$unit"
+```
+
+重装追踪服务会保留上述覆盖配置。恢复五类模型时将 `20-paper-only.conf` 改名为 `20-paper-only.conf.disabled`，再执行上面的两条 `systemctl` 命令。回滚至尚未支持 `--paper-only` 的旧程序前也需停用该覆盖配置。
 
 ### 自动采集与标注
 

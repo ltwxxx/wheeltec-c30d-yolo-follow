@@ -11,6 +11,7 @@ announced_boot=
 failures=0
 launch_file=
 launch_token=${2-}
+powershell=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 
 [[ -r "$identity" ]] || exit 1
 if [[ -n "$launch_token" ]]; then
@@ -20,22 +21,31 @@ exec 9>"$svc/watch.lock"
 flock -w 30 9 || exit 1
 
 connect() {
-    ssh -n -fNT -M -S "$socket" -o BatchMode=yes -o ConnectTimeout=4 \
+    local target=$1
+    local -a transport=()
+    if [[ "$target" =~ ^(fe80:[0-9a-fA-F:]+)%([1-9][0-9]*)$ ]]; then
+        # The Windows zone index does not identify the same adapter inside WSL.
+        transport=(-o "ProxyCommand=$powershell -NoProfile -NonInteractive -File ./ops/relay-robot-ssh.ps1 ${BASH_REMATCH[1]} ${BASH_REMATCH[2]}")
+        target=$robot_ip
+    elif [[ ! "$target" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        return 1
+    fi
+    ssh -n -fNT -M -S "$socket" "${transport[@]}" -o BatchMode=yes -o ConnectTimeout=4 \
         -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=yes \
         -o "HostKeyAlias=$robot_ip" -o UserKnownHostsFile=/mnt/c/Users/lenovo/.ssh/known_hosts \
         -o IdentitiesOnly=yes -i "$identity" -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
         -o IPQoS=none \
-        -L 127.0.0.1:8769:127.0.0.1:18769 "wheeltec@$1" 9>&- >/dev/null 2>&1
+        -L 127.0.0.1:8769:127.0.0.1:18769 "wheeltec@$target" 9>&- >/dev/null 2>&1
 }
 
 candidate_addresses() {
     {
         if [[ -r "$last_address" ]]; then cat -- "$last_address"; fi
         # Resolve through Windows so both Wi-Fi and Ethernet addresses are available in WSL NAT mode.
-        timeout 6 /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -Command \
+        timeout 6 "$powershell" -NoProfile -NonInteractive -Command \
             "[System.Net.Dns]::GetHostAddresses('wheeltec.local') | Select-Object -ExpandProperty IPAddressToString" 2>/dev/null
         printf '%s\n' "$robot_ip"
-    } | tr -d '\r' | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !seen[$0]++ { print; fflush() }'
+    } | tr -d '\r' | awk '(/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || /^fe80:[0-9a-fA-F:]+%[1-9][0-9]*$/) && !seen[$0]++ { print; fflush() }'
 }
 
 connect_robot() {

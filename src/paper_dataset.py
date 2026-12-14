@@ -285,7 +285,7 @@ class Recorder:
                 self.frames.task_done()
 
 
-def register_dataset(app, recorder, wake_camera):
+def register_dataset(app, recorder, wake_camera, predict_photo=None):
     store = recorder.dataset
     app.config['MAX_CONTENT_LENGTH'] = 16384
 
@@ -339,6 +339,15 @@ def register_dataset(app, recorder, wake_camera):
         if data is None:
             abort(404)
         return Response(data, mimetype='image/jpeg', headers={'Cache-Control': 'no-store'})
+
+    @app.post('/dataset/<int:key>/predict')
+    def predict(key):
+        if predict_photo is None:
+            return {'error': '未加载识别模型'}, 503
+        data = store.photo(key)
+        if data is None:
+            return {'error': '找不到这张原图'}, 404
+        return predict_photo(data)
 
     @app.post('/dataset/<int:key>/review')
     def review(key):

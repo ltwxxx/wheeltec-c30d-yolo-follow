@@ -2,6 +2,7 @@
 import argparse
 from collections import deque
 from dataclasses import dataclass
+import hashlib
 from http.client import HTTPException
 import io
 import json
@@ -23,7 +24,10 @@ from runtime_paths import TEMPLATES_DIR
 
 
 class CudaPaperDetector(FloorObjectDetector):
-    """One processing thread replays a fixed-size graph using persistent GPU buffers."""
+    """Serialize camera and photo inference on a graph with shared GPU buffers."""
+    paper_only = False
+    threshold = .25
+
     def __init__(self, model):
         import onnxruntime as ort
 
@@ -32,17 +36,44 @@ class CudaPaperDetector(FloorObjectDetector):
         if self.session.get_providers()[0] != 'CUDAExecutionProvider':
             raise RuntimeError('需要 ONNX Runtime CUDA 和可用的 NVIDIA GPU')
         output = self.session.get_outputs()[0]
+        self.model_info = {
+            'paper_only': self.paper_only, 'class_id': self.names.index('Paper'),
+            'threshold': self.threshold, 'width': self.width, 'height': self.height,
+            'sha256': hashlib.sha256(Path(model).read_bytes()).hexdigest(),
+            'provider': self.session.get_providers()[0],
+        }
         self.input_buffer = ort.OrtValue.ortvalue_from_shape_and_type(
             (1, 3, self.height, self.width), np.float32, 'cuda', 0)
         self.output_buffer = ort.OrtValue.ortvalue_from_shape_and_type(output.shape, np.float32, 'cuda', 0)
         self.binding = self.session.io_binding()
         self.binding.bind_ortvalue_input(self.input, self.input_buffer)
         self.binding.bind_ortvalue_output(output.name, self.output_buffer)
+        self.graph_lock = threading.Lock()
 
     def _predict(self, blob):
-        self.input_buffer.update_inplace(blob)
-        self.session.run_with_iobinding(self.binding)
-        return self.binding.copy_outputs_to_cpu()[0]
+        with self.graph_lock:
+            self.input_buffer.update_inplace(blob)
+            self.session.run_with_iobinding(self.binding)
+            return self.binding.copy_outputs_to_cpu()[0]
+
+    def predict_photo(self, data):
+        with Image.open(io.BytesIO(data)) as source:
+            image = source.convert('RGB')
+        candidates = self.paper_candidates(image)
+        return {'model': self.model_info, 'detections': [
+            box for box in candidates if box['confidence'] >= self.threshold
+        ]}
+
+
+class PaperOnlyDetector(CudaPaperDetector):
+    """Use the single-class field model on the full frame as evaluated offline."""
+    names = ('Paper',)
+    paper_only = True
+    threshold = .45
+
+    def paper_candidates(self, image):
+        return [box for _, box in self._boxes(image, len(self.names), confidence=self.threshold,
+                                               iou_threshold=.45, only_class=0)]
 
 
 def read_camera_frame(stream):
@@ -188,7 +219,7 @@ class Pipeline:
             if epoch != previous_epoch:
                 tracker = PaperTracker()
                 motion = PaperMotion()
-                search = PaperSearch(self.detector)
+                search = None if self.detector.paper_only else PaperSearch(self.detector)
                 previous_seq = seq - 1
             skipped = seq - previous_seq - 1
             previous_epoch, previous_seq = epoch, seq
@@ -197,7 +228,8 @@ class Pipeline:
                     image = source.convert('RGB')
                 started = time.monotonic()
                 sample_at = stamp * 1e-9
-                boxes = search.detect(image, sample_at)
+                boxes = (search.detect(image, sample_at) if search is not None
+                         else self.detector.paper_candidates(image))
                 inferred = time.monotonic()
                 moving = motion.candidates(image, sample_at)
                 tracks = tracker.update(boxes, image.size, sample_at, moving)
@@ -261,7 +293,8 @@ class Pipeline:
             arrivals = list(self.arrivals) if self.arrivals and now - self.arrivals[-1][0] < .5 else []
             samples = list(self.outputs) if online else []
             source = [(stamp * 1e-9, seq) for _, seq, stamp in arrivals]
-            return dict(online=online, error=self.error, camera_fps=rate(source, 1),
+            return dict(online=online, error=self.error, model=getattr(self.detector, 'model_info', None),
+                        camera_fps=rate(source, 1),
                         received_fps=rate(source), tracked_fps=rate([(s[3],) for s in samples]),
                         inference_ms=round(samples[-1][1], 1) if samples else None,
                         processing_ms=round(samples[-1][2], 1) if samples else None,
@@ -294,18 +327,19 @@ class Pipeline:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model', type=Path, required=True)
+    parser.add_argument('--paper-only', action='store_true', help='Use a single-class ONNX with 0 Paper')
     parser.add_argument('--source', default='http://127.0.0.1:8769/camera/color.mjpg')
     parser.add_argument('--port', type=int, default=8770)
     parser.add_argument('--data-dir', type=Path,
                         default=Path.home()/'.local/share/wheeltec-paper-track/datasets')
     args = parser.parse_args()
-    detector = CudaPaperDetector(args.model)
+    detector = (PaperOnlyDetector if args.paper_only else CudaPaperDetector)(args.model)
     detector.paper_candidates(Image.new('RGB', (320, 240)))
     recorder = Recorder(PaperDataset(args.data_dir))
     pipe = Pipeline(detector, args.source, recorder)
     pipe.start()
     app = Flask(__name__, template_folder=str(TEMPLATES_DIR))
-    register_dataset(app, recorder, pipe.wake_camera)
+    register_dataset(app, recorder, pipe.wake_camera, detector.predict_photo)
     app.add_url_rule('/', view_func=lambda: render_template('paper.html'), endpoint='page')
     app.add_url_rule('/status', view_func=pipe.status)
     app.add_url_rule('/snapshot.jpg', view_func=pipe.snapshot)

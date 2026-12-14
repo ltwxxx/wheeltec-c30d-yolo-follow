@@ -8,7 +8,7 @@ from flask import Flask
 from PIL import Image, ImageDraw
 
 from paper_dataset import PaperDataset, Recorder, Sampler, register_dataset, yolo_labels
-from paper_stream import Pipeline, jpeg
+from paper_stream import PaperOnlyDetector, Pipeline, jpeg
 
 
 def frame(x=100):
@@ -108,6 +108,30 @@ def test_api_keeps_camera_lease_separate_and_guards_edits(tmp_path):
         assert response.status_code == 200
         with ZipFile(io.BytesIO(response.data)) as z:
             assert z.testzip() is None
+
+
+def test_photo_trial_uses_original_and_cannot_change_labels_or_live_tracks(tmp_path):
+    store = PaperDataset(tmp_path)
+    recorder = Recorder(store)
+    key = store.add('A', 'val', 11, frame(), (320, 240), [], 'scan')
+    assert store.review(key, 0, 'accept', [[100, 171, 115, 182]])
+    original = store.item('approved', 0)
+    detector = PaperOnlyDetector.__new__(PaperOnlyDetector)
+    detector.model_info = {'sha256': 'abc'}
+    detector.width, detector.height = 320, 240
+    detector._predict = lambda blob: np.array([[[30], [40], [20], [10], [.72]]], dtype=np.float32)
+    pipe = Pipeline(detector, 'unused', recorder)
+    app = Flask(__name__)
+    register_dataset(app, recorder, pipe.wake_camera, detector.predict_photo)
+    client = app.test_client()
+    url = f'/dataset/{key}/predict'
+    assert client.post(url, json={}, headers={'Origin': 'http://untrusted.test'}).status_code == 403
+    assert client.post('/dataset/999/predict', json={}).status_code == 404
+    result = client.post(url, json={}).json
+    assert result['model'] == detector.model_info
+    assert result['detections'][0]['xyxy'] == [20, 35, 40, 45]
+    assert store.item('approved', 0) == original
+    assert not pipe.subscribed() and pipe.result is None
 
 
 def test_recorder_snapshots_boxes_and_accelerates_on_flight(tmp_path):

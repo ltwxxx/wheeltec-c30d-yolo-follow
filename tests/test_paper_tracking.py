@@ -1,16 +1,43 @@
 import io
 import time
 
+import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
 from paper_motion import PaperMotion
-from paper_stream import Pipeline, Result, read_camera_frame
+from paper_stream import CudaPaperDetector, PaperOnlyDetector, Pipeline, Result, read_camera_frame
 from paper_tracking import PaperSearch, PaperTracker
 
 
 def box(x, y=60, score=.8):
     return {'xyxy': [x-5, y-4, x+5, y+4], 'confidence': score}
+
+
+def test_paper_only_uses_class_zero_and_filters_weak_predictions_on_full_image():
+    detector = PaperOnlyDetector.__new__(PaperOnlyDetector)
+    detector.width, detector.height = 512, 384
+    detector._predict = lambda blob: np.array([[
+        [256, 128], [192, 96], [64, 32], [32, 16], [.8, .44]
+    ]], dtype=np.float32)
+    candidate, = detector.paper_candidates(Image.new('RGB', (320, 240)))
+    assert candidate['xyxy'] == pytest.approx([140, 110, 180, 130])
+    assert candidate['confidence'] == pytest.approx(.8)
+    assert detector.names == ('Paper',)
+    assert CudaPaperDetector.names.index('Paper') == 2
+    detector._predict = lambda blob: np.zeros((1, 9, 1), dtype=np.float32)
+    with pytest.raises(ValueError, match='Expected'):
+        detector.paper_candidates(Image.new('RGB', (320, 240)))
+
+
+def test_model_identity_stays_visible_when_waiting_for_camera():
+    detector = PaperOnlyDetector.__new__(PaperOnlyDetector)
+    detector.model_info = {'paper_only': True, 'threshold': .45, 'class_id': 0}
+    pipe = Pipeline(detector, '')
+    pipe.reset('相机未连接')
+    status = pipe.status()
+    assert not status['online'] and not status['tracks']
+    assert status['model'] == detector.model_info
 
 
 def test_fast_crossing_and_one_missing_frame_keep_paper_identity():
