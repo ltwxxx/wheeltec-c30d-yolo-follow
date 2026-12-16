@@ -971,10 +971,10 @@ def fresh_teleop_frame(frame):
     return bool(frame and frame.get('jpeg') and 0 <= time.monotonic() - frame['captured_at'] <= VIDEO_TIMEOUT)
 
 
-def teleop_video_frames():
+def teleop_video_frames(period):
     connection = HTTPConnection('127.0.0.1', 18767, timeout=VIDEO_TIMEOUT)
     try:
-        yield from preview_frames(connection, EDGE_CAPTURE_PERIOD_S)
+        yield from preview_frames(connection, period)
     except SENSOR_ERRORS:
         # End the stream on transport faults. EventSource will open a clean connection.
         return
@@ -994,11 +994,13 @@ def teleop_video_frames():
 def teleop_frames():
     if not EDGE_MODEL:
         return '', 404
+    # Only the requesting fullscreen client switches to the color camera cadence.
+    period = None if request.args.get('fps') == '60' else EDGE_CAPTURE_PERIOD_S
 
     def events():
         yield b'retry: 150\n\n'
         last_id = None
-        for frame in teleop_video_frames():
+        for frame in teleop_video_frames(period):
             if not fresh_teleop_frame(frame) or frame['observation_id'] == last_id:
                 yield b': waiting\n\n'
                 continue

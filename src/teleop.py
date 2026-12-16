@@ -8,6 +8,8 @@ import time
 
 INPUT_TIMEOUT = .22
 VIDEO_TIMEOUT = .35
+COLOR_PERIOD_S = 1 / 60
+PREVIEW_RETRY_S = .004
 
 
 def finite(value):
@@ -15,7 +17,7 @@ def finite(value):
 
 
 def preview_frames(connection, period):
-    """Read one latest image per interval over a dedicated keep-alive connection."""
+    """Read the latest image. A None period follows the native 60 Hz color camera."""
     stamp = 0
     while True:
         started = time.monotonic()
@@ -25,6 +27,7 @@ def preview_frames(connection, period):
         if response.status == 404:  # An older bridge only supports the shared /frame capture.
             return
         frame = None
+        interval = period if period is not None else PREVIEW_RETRY_S
         if response.status == 200:
             packet = json.loads(body)
             age = packet['request_age']
@@ -35,10 +38,14 @@ def preview_frames(connection, period):
                 stamp = packet['stamp']
                 # Count the whole local request against the video budget, including JPEG encoding.
                 frame = dict(observation_id=str(stamp), captured_at=started-age, jpeg=packet['color'])
+                if period is None:
+                    # Aim just after the next exposure. An early poll (204) retries without
+                    # waiting a whole extra frame or spinning while the camera is stalled.
+                    interval = max(PREVIEW_RETRY_S, COLOR_PERIOD_S + .0005 - age)
         elif response.status != 204:
             raise ValueError('遥控相机暂不可用')
         yield frame
-        time.sleep(max(0., period - (time.monotonic() - started)))
+        time.sleep(max(0., interval - (time.monotonic() - started)))
 
 
 def usable_odom(odom, max_age):

@@ -25,16 +25,66 @@
     .notice{font-weight:600;margin-bottom:4px}.actions{flex-wrap:wrap;margin-top:9px;gap:8px}.primary{background:var(--green);border-color:var(--green);color:#fff;font-weight:650}.stop{background:#fff2ee;color:var(--red);border-color:#dfb4a9;font-weight:650}
     .tools{padding:10px 17px;border-top:1px solid var(--line);justify-content:space-between;flex-wrap:wrap}.tools button,.tools a{font-size:13px}
     .measure{gap:20px}.measure div{display:grid;gap:1px}.measure output{font-size:17px;font-weight:600}.measure span{color:var(--muted);font-size:12px}
+    .view-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:6px 10px;color:var(--green);font-size:14px;font-weight:600;white-space:nowrap}
+    .view-button svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    .view-button[aria-pressed="false"] .shrink,.view-button[aria-pressed="true"] .expand{display:none}
     [hidden]{display:none!important}@media(max-width:760px){.layout{grid-template-columns:1fr;grid-template-areas:"camera" "drive" "trail"}.media,.chart{height:clamp(180px,31vh,325px)}.drive-inner{grid-template-columns:auto 1fr;gap:12px}.measure{grid-column:1/-1;border-top:1px solid var(--line);padding-top:8px}.measure div{display:flex;align-items:baseline;gap:6px}.pad{grid-template-columns:repeat(3,46px)}}
     @media(max-width:420px){.drive-inner{padding:12px}.pad{grid-template-columns:repeat(3,39px)}.actions button{padding:7px 9px}.bar,.title{gap:6px}.heading,.foot,.tools{padding-inline:12px}}
+    .camera .heading{flex-wrap:wrap;gap:6px;padding-block:8px}.camera .heading .row{gap:8px;margin-left:auto}
+    @media(max-width:360px){.camera h2{font-size:15px}.camera #videoInfo{font-size:12px}.view-button{padding-inline:6px}}
+    #camera{cursor:zoom-in}.full-view #camera{cursor:zoom-out}
+    html.camera-open{overflow:hidden}
+    .full-view{position:fixed;inset:0;z-index:10;display:block;background:#090f0e;color:#fff;padding:0;--edge:clamp(12px,2.2vw,32px)}
+    .full-view .panel{background:none;border:0;border-radius:0}
+    .full-view .trail,.full-view .foot,.full-view .tools,.full-view .instructions{display:none}
+    .full-view .camera,.full-view .media{height:100%;background:none}
+    .full-view .heading,.full-view .drive{position:absolute;inset-inline:0;z-index:1;pointer-events:none;text-shadow:0 1px 4px #000}
+    .full-view button{pointer-events:auto}
+    .full-view .heading{top:0;padding:var(--edge) var(--edge) 38px;border:0;background:linear-gradient(#050b0bce,transparent)}
+    .full-view h2{display:flex;align-items:center;gap:9px;font-size:16px}
+    .full-view h2::before{content:"";width:9px;height:9px;border-radius:50%;background:#ffad70}
+    .full-view .camera:has([data-live="true"]) h2::before{background:var(--lime);box-shadow:0 0 10px #c6f38380}
+    .full-view .heading .row{gap:18px}
+    .full-view #videoInfo{color:#fff;font-size:15px}
+    .full-view .view-button,.full-view .key:not(.held),.full-view #arm:disabled{color:#fff;background:#0e1c1be0;border-color:#ffffff50;box-shadow:none}
+    .full-view .view-button{min-height:40px;padding-inline:14px}
+    .full-view .drive{bottom:0;overflow:visible;background:linear-gradient(transparent,#050b0bd9)}
+    .full-view .drive-inner{grid-template-columns:auto 1fr;align-items:end;gap:10px;padding:36px var(--edge) var(--edge)}
+    .full-view .pad{grid-template-columns:repeat(3,clamp(48px,4.6vw,68px));gap:6px}
+    .full-view .key{border-radius:10px;min-height:48px}
+    .full-view .drive-controls{text-align:right;min-width:0}
+    .full-view .notice{font-size:14px;overflow-wrap:anywhere}
+    .full-view .small{color:#eef3ed}
+    .full-view .actions{justify-content:flex-end}
+    .full-view .actions button{min-height:44px;border:0}
+    .full-view #arm:enabled{color:#11281e;background:var(--lime)}
+    .full-view #stop{background:#c02e25;color:#fff}
+    .full-view .measure{position:absolute;left:50%;bottom:var(--edge);transform:translateX(-50%);white-space:nowrap;text-align:center}
+    .full-view .measure span{color:#d7e2dd}
+    @media(max-width:870px){.full-view .measure{display:none}}
+    @media(max-width:520px),(max-height:480px){
+      .full-view{--edge:10px}.full-view .heading{padding-bottom:22px}.full-view .heading .row{gap:9px}
+      .full-view h2,.full-view #videoInfo{font-size:13px}.full-view .view-button{min-height:36px;padding:6px 9px}
+      .full-view .drive-inner{padding-top:20px}.full-view .pad{grid-template-columns:repeat(3,clamp(38px,11vw,48px));gap:4px}
+      .full-view .key{min-height:43px}.full-view .notice,.full-view .small{font-size:12px}
+      .full-view .actions{gap:5px}.full-view .actions button{padding:6px 9px;font-size:13px}
+    }
+    @media(max-width:360px){.full-view h2{font-size:0;gap:0}.full-view .actions button{padding-inline:6px}}
   </style>
 </head>
 <body>
   <header><div class="bar wrap"><span class="brand">WHEELTEC <small>/ C30D</small></span><a href="/">返回小车控制台 ↗</a></div></header>
   <main class="wrap">
     <div class="title"><h1>遥控驾驶</h1><span class="pill" id="link">正在连接车端</span></div>
-    <div class="layout">
-      <section class="panel camera"><div class="heading"><h2>车头相机</h2><span class="small mono" id="videoInfo" title="显示帧率与当前画面从采集至今的估算时间">— FPS</span></div>
+    <div class="layout" id="driveView">
+      <section class="panel camera"><div class="heading"><h2>车头相机</h2>
+        <div class="row"><span class="small mono" id="videoInfo" title="显示帧率与当前画面从采集至今的估算时间">— FPS</span>
+          <button class="view-button" id="fullscreen" type="button" aria-pressed="false" aria-keyshortcuts="F" title="全屏高帧率预览（F）">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path class="expand" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><path class="shrink" d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/></svg>
+            <span id="viewLabel">全屏</span>
+          </button>
+        </div>
+      </div>
         <div class="media" id="media" data-live="false"><canvas id="camera" width="320" height="240" aria-label="实时车头画面"></canvas><span class="overlay" id="overlay">正在连接相机</span></div>
         <div class="foot"><span>前视 · 彩色</span><span class="mono" id="resolution">—</span></div>
       </section>
@@ -50,7 +100,7 @@
           <button class="key" data-key="KeyS" disabled><b>S</b><span>后退</span></button>
           <button class="key" data-key="KeyD" disabled><b>D</b><span>右转</span></button>
         </div>
-        <div><p id="reason" class="notice" role="status">正在读取底盘状态</p><p class="small"><strong>手动接管时自动避障关闭。</strong>按住 WASD 或屏幕按键驾驶，松开停车。空格停车并结束接管。</p>
+        <div class="drive-controls"><p id="reason" class="notice" role="status">正在读取底盘状态</p><p class="small"><strong>手动接管时自动避障关闭。</strong><span class="instructions">按住 WASD 或屏幕按键驾驶，松开停车。空格停车并结束接管。</span></p>
           <div class="actions"><button class="primary" id="arm" disabled>接管遥控</button><button class="stop" id="stop">立即停车</button></div>
         </div>
         <div class="measure"><div><span>实际速度</span><output id="speed">—</output></div><div><span>电量估算</span><output id="battery">—</output></div></div>
@@ -104,6 +154,8 @@
     }
 
     const camera = el('camera'), cameraCtx = camera.getContext('2d',{alpha:false});
+    const driveView = el('driveView'), fullscreen = el('fullscreen');
+    let fullView = false, switchingView = false;
     let videoCount = 0, fpsStart = performance.now(), fps = '—';
     let stream = null, streamStarted = -Infinity, pendingFrame = null, decoding = false;
     let videoBoot = '', clockOffset = -Infinity;
@@ -145,7 +197,8 @@
         shownFrame = packet.id;
         shownAt = packet.captured_at*1000 + clockOffset;
         if (lease && (keyboard.size || pointers.size)) sendKeys();
-        el('resolution').textContent=frame.width+' × '+frame.height;
+        const size=frame.width+' × '+frame.height;
+        if (el('resolution').textContent!==size) el('resolution').textContent=size;
         const now = performance.now();
         videoCount++;
         if (now-fpsStart>=1000) {
@@ -160,20 +213,21 @@
         if (pendingFrame) drawFrame();
       }
     }
-    function closeVideo() {
+    function closeVideo(keepDisplay=false) {
       stream?.close();
       stream = pendingFrame = null;
-      shownAt = -Infinity;
+      if (!keepDisplay) shownAt = -Infinity;
     }
-    function ensureVideo() {
+    function ensureVideo(changeRate=false) {
       if (document.hidden) return;
       const now = performance.now();
-      if (stream && (now-streamStarted < 800 ||
+      if (!changeRate && stream && (now-streamStarted < 800 ||
           (stream.readyState!==EventSource.CLOSED && (freshVideo() || status?.unavailable)))) return;
-      closeVideo();
+      // Changing rate leaves the last drawn frame valid only until its original deadline.
+      closeVideo(changeRate);
       streamStarted = fpsStart = now;
       videoCount = 0; fps = '—';
-      const source = stream = new EventSource('/teleop/frames');
+      const source = stream = new EventSource(fullView ? '/teleop/frames?fps=60' : '/teleop/frames');
       source.onmessage = event => {
         if (stream!==source || document.hidden) return;
         const packet = JSON.parse(event.data);
@@ -183,7 +237,45 @@
       };
     }
 
+    function setFullView(enabled) {
+      if (fullView===enabled) return;
+      fullView=enabled;
+      driveView.classList.toggle('full-view',enabled);
+      document.documentElement.classList.toggle('camera-open',enabled);
+      fullscreen.setAttribute('aria-pressed',String(enabled));
+      fullscreen.title=enabled ? '退出全屏（F）' : '全屏高帧率预览（F）';
+      el('viewLabel').textContent=enabled ? '退出全屏' : '全屏';
+      ensureVideo(true);
+      render();
+    }
+    async function toggleFullView() {
+      if (switchingView) return;
+      switchingView=true;
+      try {
+        if (fullView) {
+          if (document.fullscreenElement===driveView) await document.exitFullscreen();
+          setFullView(false);
+        } else {
+          // Embedded browsers can deny native fullscreen. Fill their viewport instead.
+          if (document.fullscreenEnabled) {
+            try { await driveView.requestFullscreen(); } catch {}
+          }
+          setFullView(true);
+        }
+      } finally { switchingView=false; }
+    }
+    fullscreen.onclick=toggleFullView;
+    camera.ondblclick=toggleFullView;
+    document.addEventListener('fullscreenchange',()=>{
+      // Native Escape can be consumed by the browser before keydown reaches this page.
+      if (!document.fullscreenElement && fullView) {
+        if (!switchingView && (lease || pendingArm)) stopAll();
+        setFullView(false);
+      }
+    });
+
     function drawTrail() {
+      if (fullView) return;
       const canvas=el('trail'), w=canvas.clientWidth, h=canvas.clientHeight;
       if (!w || !h) return;
       const dpr=Math.min(devicePixelRatio,2);
@@ -241,10 +333,11 @@
       render();
     }
     async function sendKeys(transition=false) {
-      // Acknowledge each newly drawn frame while moving. Renew between frames only as needed.
+      // Faster video must not triple input traffic. Key transitions still go immediately.
       if(!lease || (!transition && renewals>=2))return;
       const forward=Number(held('KeyW'))-Number(held('KeyS')), turn=Number(held('KeyA'))-Number(held('KeyD'));
       const frame=freshVideo()?shownFrame:null, now=performance.now();
+      if (fullView && !transition && now-lastInputAt<40) return;
       if (!transition && now-lastInputAt<95 && (!(forward || turn) || frame===lastInputFrame)) return;
       const mine=lease,seq=++serial;
       lastInputFrame=frame;lastInputAt=now;
@@ -288,6 +381,8 @@
     el('stop').onclick=stopAll;
     window.addEventListener('keydown',e=>{
       if(e.altKey || e.ctrlKey || e.metaKey || e.isComposing)return;
+      if(e.code==='KeyF'){e.preventDefault();if(!e.repeat)toggleFullView();return;}
+      if(e.code==='Escape' && fullView && !e.repeat) toggleFullView();
       if((e.code==='Space' || e.code==='Escape') && (lease || pendingArm)){e.preventDefault();if(!e.repeat)stopAll();return;}
       if(!lease || !codes.has(e.code))return;
       e.preventDefault();

@@ -388,16 +388,18 @@ def test_teleop_stream_legacy_bridge_skips_backlog_and_preserves_capture_timesta
         assert [fid for fid, _ in viewer.teleop.frames] == [first['observation_id'], 'newest', 'back']
 
 
-def test_teleop_preview_is_independent_of_slow_fusion_and_needs_display_ack(viewer, monkeypatch):
+@pytest.mark.parametrize('query', ['', '?fps=60', '?fps=6000'])
+def test_teleop_preview_is_independent_of_slow_fusion_and_needs_display_ack(viewer, monkeypatch, query):
     import teleop
 
     clock = [10.]
-    timer = types.SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None)
+    sleeps = []
+    timer = types.SimpleNamespace(monotonic=lambda: clock[0], sleep=sleeps.append)
     monkeypatch.setattr(viewer, 'time', timer)
     monkeypatch.setattr(teleop, 'time', timer)
     requests = []
     stamp = 1796807627566233959
-    frames = iter([(200, stamp, .02), (204, 0, 0.), (200, stamp, 0.),
+    frames = iter([(200, stamp, .002), (204, 0, 0.), (200, stamp, 0.),
                    (200, stamp + 1, .36), (200, stamp + 2, .025)])
 
     class Bridge:
@@ -419,11 +421,11 @@ def test_teleop_preview_is_independent_of_slow_fusion_and_needs_display_ack(view
     bridge = Bridge()
     monkeypatch.setattr(viewer, 'HTTPConnection', lambda *a, **kw: bridge)
     viewer.passage.frame = dict(observation_id='fusion', captured_at=9.8, jpeg='ZA==')
-    with viewer.app.test_client().get('/teleop/frames', buffered=False) as response:
+    with viewer.app.test_client().get('/teleop/frames' + query, buffered=False) as response:
         stream = iter(response.response)
         assert next(stream).startswith(b'retry:')
         first = json.loads(next(stream)[6:])
-        assert first['captured_at'] == pytest.approx(9.98)
+        assert first['captured_at'] == pytest.approx(9.998)
         assert first['id'] == str(stamp)
         drive = viewer.teleop
         cmd = dict(token=drive.start(clock[0]), seq=1, forward=1, turn=0, frame=first['id'])
@@ -439,6 +441,33 @@ def test_teleop_preview_is_independent_of_slow_fusion_and_needs_display_ack(view
         assert viewer.passage.frame['observation_id'] == 'fusion'
     assert bridge.closed
     assert requests == ['0', str(stamp), str(stamp), str(stamp), str(stamp + 1)]
+    # The bridge takes 10 ms. At full rate, the first image was already 2 ms
+    # old at request time. A 204, duplicate or stale frame can retry immediately.
+    if query == '?fps=60':
+        assert sleeps == pytest.approx([1/60 + .0005 - .002 - .010, 0., 0., 0.])
+    else:
+        assert sleeps == pytest.approx([.04] * 4)
+
+
+def test_teleop_fullscreen_is_per_stream_and_does_not_change_detection(viewer, monkeypatch):
+    periods = []
+
+    def frames(period):
+        periods.append(period)
+        yield dict(observation_id=str(len(periods)), captured_at=viewer.time.monotonic(), jpeg='YWJj')
+
+    monkeypatch.setattr(viewer, 'teleop_video_frames', frames)
+    client = viewer.app.test_client()
+    page = client.get('/teleop').get_data(as_text=True)
+    assert 'id="fullscreen"' in page and '/teleop/frames?fps=60' in page
+    with client.get('/teleop/frames?fps=60', buffered=False) as full:
+        full_events = iter(full.response)
+        assert next(full_events).startswith(b'retry:') and next(full_events).startswith(b'data:')
+        with client.get('/teleop/frames', buffered=False) as normal:
+            assert b'data:' in normal.data
+    assert periods == [None, .05]
+    assert viewer.EDGE_CAPTURE_PERIOD_S == .05
+    assert not viewer.teleop.token and viewer.pending_command is None
 
 
 def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, monkeypatch):
