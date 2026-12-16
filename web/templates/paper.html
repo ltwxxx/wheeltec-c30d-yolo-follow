@@ -3,217 +3,685 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>纸团高速追踪 · WHEELTEC C30D</title>
+  <meta name="theme-color" content="#101214">
+  <title>纸团追踪 · WHEELTEC C30D</title>
   <style>
-    :root { color-scheme: light; --ink:#1c3028; --muted:#54685f; --line:#cfdacf; }
+    :root {
+      color-scheme:dark;
+      --bg:#0c0e10; --panel:#171a1d; --panel2:#202428; --line:#2b3034;
+      --ink:#f1f4f5; --muted:#a1aab0; --dim:#8b959d; --lime:#c2f665;
+      --orange:#ffb154; --red:#ff8a80; --radius:16px; --gap:16px;
+      --mono:"Cascadia Mono",Consolas,"Liberation Mono",monospace;
+      --pad:clamp(16px,2.55vw,46px); --top:74px; --foot:55px; --margin:22px;
+    }
     * { box-sizing:border-box; }
-    body { margin:0; background:#edf1eb; color:var(--ink); font:16px/1.55 "Segoe UI","Microsoft YaHei",sans-serif; }
-    main { width:min(100% - 32px, 1340px); margin:24px auto; }
-    a { color:#226249; text-underline-offset:3px; }
-    header, .status { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:12px; }
-    h1 { font-size:clamp(25px,4vw,38px); letter-spacing:-.035em; margin:16px 0; }
-    button { color:var(--ink); background:white; border:1px solid #93aa9d; border-radius:7px; padding:8px 15px; font:inherit; cursor:pointer; }
-    figure { overflow:hidden; margin:0; background:white; border:1px solid var(--line); border-radius:12px; }
-    .screen { background:#192c27; display:grid; place-items:center; }
-    img { display:block; width:min(100%,640px); aspect-ratio:4/3; object-fit:contain; }
-    img[hidden] { display:none; }
-    .status { padding:12px 18px; }
-    #detail { font-size:14px; color:var(--muted); overflow-wrap:anywhere; }
-    dl { display:grid; grid-template-columns:repeat(4,1fr); gap:1px; background:var(--line); border:1px solid var(--line); border-radius:10px; overflow:hidden; margin:14px 0; }
-    dl div { background:#f8faf7; padding:12px 16px; }
-    dt,.note { color:var(--muted); font-size:14px; }
-    dd { margin:2px 0 0; font-size:24px; font-weight:650; font-variant-numeric:tabular-nums; }
-    .workspace { display:grid; grid-template-columns:1fr 1fr; gap:22px; align-items:start; }
-    .workspace>section { min-width:0; }
-    .tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-    .tools button, select, .download { border:1px solid #aabdb1; border-radius:8px; font:inherit; font-size:14px; padding:8px 12px; background:white; color:var(--ink); }
-    .tools .primary { background:#185b43; border-color:#185b43; color:white; }
-    .tools .stop { color:white; background:#a3361e; border-color:#a3361e; }
-    .tools button:hover:not(:disabled), .download:hover { filter:brightness(.93); }
-    button:disabled, a[aria-disabled=true] { cursor:default; opacity:.48; pointer-events:none; }
-    .panel { background:white; padding:16px; border-radius:12px; border:1px solid var(--line); }
-    .panel h2 { margin:0; font-size:19px; }
-    .row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
-    .bar { border-top:1px solid var(--line); margin:14px 0 10px; padding-top:12px; }
-    #count { color:#1c5c46; font-weight:600; font-variant-numeric:tabular-nums; }
-    #count, .panel p { margin:9px 0 0; font-size:14px; }
-    .review { margin:12px 0; border-radius:8px; overflow:hidden; background:#172921; }
-    canvas { display:block; width:100%; cursor:crosshair; touch-action:none; }
-    canvas.readonly { cursor:default; touch-action:auto; }
-    #empty { color:#d7e6dd; padding:42px 12px; text-align:center; }
-    #errors { color:#9f3d18; overflow-wrap:anywhere; }
-    #errors:empty { display:none; }
-    #sampleInfo, #page { font-size:14px; color:var(--muted); font-variant-numeric:tabular-nums; }
-    .download { white-space:nowrap; text-decoration:none; color:#185b43; font-weight:600; }
-    [hidden] { display:none !important; }
-    @media(max-width:1000px) { main { max-width:680px; } .workspace { grid-template-columns:1fr; gap:10px; } }
-    @media(max-width:540px) { dl { grid-template-columns:repeat(2,1fr); } main { margin-top:16px; } .panel { padding:12px; } .tools button,select { padding:7px 9px; } }
+    [hidden] { display:none!important; }
+    body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 "Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums; }
+    button,select,a { font:inherit; color:inherit; -webkit-tap-highlight-color:transparent; }
+    button,select,a.button { display:inline-flex; align-items:center; justify-content:center; gap:8px; padding:0 15px; min-height:40px; border-radius:9px; background:var(--panel2); border:1px solid #343a3f; cursor:pointer; white-space:nowrap; text-decoration:none; font-weight:500; transition:background .14s,color .14s,border-color .14s; }
+    button:hover,select:hover,a.button:hover { background:#2c3236; border-color:#525b62; }
+    :focus-visible, .split input:focus-visible+span { outline:2px solid var(--lime); outline-offset:3px; }
+    :disabled,a[aria-disabled=true] { opacity:.45; pointer-events:none; cursor:default; }
+    button.main { color:#152009; background:var(--lime); border-color:transparent; font-weight:700; }
+    button.main:hover { background:#d2ff85; }
+    button.stop { background:#ff8b7d; color:#260c0a; border-color:transparent; }
+    button.stop:hover { background:#ffafa6; }
+    button.flat { background:transparent; border-color:transparent; color:var(--muted); }
+    button.flat:hover { color:white; background:#ffffff0c; }
+    .square { width:40px; flex-shrink:0; padding:0; }
+    .ico { display:block; flex:none; width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+    .mono { font-family:var(--mono); font-variant-numeric:tabular-nums; }
+    .row,.between,h2,.brand,nav,.badge,.status,.legend,.legend span,.actions,.engine,.keys,.statline,.split { display:flex; align-items:center; }
+    .row,.between,.actions { gap:10px; }
+    .between { justify-content:space-between; }
+    h1,h2,figure,p,dl,dd { margin:0; }
+    h1 { font-size:21px; letter-spacing:.035em; font-weight:670; }
+    h2 { font-size:16px; gap:9px; font-weight:600; letter-spacing:.015em; }
+    h2 .ico { color:var(--muted); width:19px; height:19px; }
+    .subtle { color:var(--muted); font-size:13px; }
+    small { color:var(--dim); font-size:12px; }
+    .wrap { width:min(1570px,100% - var(--pad)*2); margin-inline:auto; }
+    .mast { border-bottom:1px solid #25292d; background:#101214; }
+    .mast .wrap { min-height:var(--top); display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:16px; }
+    .brand { gap:12px; }
+    .logo { width:37px; height:37px; color:var(--lime); }
+    .brand small { font:600 11px/1.3 var(--mono); letter-spacing:.085em; padding-left:14px; border-left:1px solid #404546; }
+    nav { height:100%; gap:14px; }
+    nav button { height:100%; position:relative; gap:9px; border:none; background:none; border-radius:0; color:var(--muted); font-size:15px; padding-inline:13px; font-weight:600; }
+    nav button[aria-pressed=true] { color:var(--lime); }
+    nav button[aria-pressed=true]::after { content:""; height:3px; background:var(--lime); position:absolute; bottom:-1px; left:10px; right:10px; border-radius:3px; }
+    nav button:hover { background:#ffffff05; }
+    #pending { font:600 12px var(--mono); border-radius:5px; background:#313a25; color:var(--lime); padding:3px 6px; }
+    .global { justify-self:end; gap:19px; }
+    .status { gap:8px; color:#bdc6cc; font-size:13px; white-space:nowrap; }
+    .dot { display:inline-block; width:7px; height:7px; background:var(--muted); border-radius:50%; flex:none; }
+    [data-mode=live] .dot,.healthy .dot { background:var(--lime); box-shadow:0 0 0 4px #bcf55e12; }
+    [data-mode=held] .dot,.pending .dot { background:var(--orange); }
+    .global a.button { min-height:36px; border-color:var(--line); background:transparent; font-size:13px; color:#d5dade; }
+    .global a.button:hover { background:var(--panel2); }
+    .global .ico { width:16px; height:16px; }
+    .workspace { display:grid; grid-template-columns:minmax(0,1fr) clamp(332px,27vw,396px); gap:var(--gap); align-items:stretch; margin-top:var(--margin); min-height:clamp(600px,100svh - var(--top) - var(--foot) - var(--margin) - 1px,945px); }
+    .workspace>* { min-width:0; }
+    .panel { border:1px solid var(--line); background:var(--panel); border-radius:var(--radius); overflow:hidden; }
+    .viewer,.editor-panel { display:flex; flex-direction:column; min-width:0; }
+    .viewer:fullscreen,.viewer.expanded { inset:0; width:100%; height:100dvh; border:none; border-radius:0; background:#07080a; }
+    .viewer.expanded { position:fixed; z-index:20; }
+    body:has(.expanded) { overflow:hidden; }
+    .screen,.review { position:relative; isolation:isolate; flex:1; min-height:0; display:grid; place-items:center; overflow:hidden; background-color:#090b0d; background-image:radial-gradient(#ffffff10 .9px,transparent 1px); background-size:18px 18px; }
+    .screen img:not([src]) { visibility:hidden; }
+    .screen img { position:absolute; width:100%; height:100%; inset:0; object-fit:contain; }
+    .hud { position:absolute; inset:18px 19px auto; display:flex; justify-content:space-between; align-items:center; pointer-events:none; z-index:2; }
+    .badge { gap:9px; background:#0b0e11d9; border:1px solid #ffffff24; border-radius:8px; padding:7px 11px; font-size:12px; color:white; font-weight:550; }
+    .badge b { font:600 12px var(--mono); letter-spacing:.06em; }
+    [data-mode=live] .badge b { color:var(--lime); }
+    [data-mode=held] .badge b { color:var(--orange); }
+    .badge span+span { padding-left:10px; border-left:1px solid #ffffff40; }
+    .hud .mono { font-size:12px; font-weight:400; color:#d6dadd; letter-spacing:.02em; }
+    .empty { text-align:center; padding:20px; color:var(--muted); font-size:13px; }
+    .empty strong { color:var(--ink); font-size:17px; display:block; margin:12px auto 6px; font-weight:560; }
+    .empty .ico { margin:auto; width:36px; height:36px; color:var(--dim); stroke-width:1.3; }
+    .screen .empty { overflow-wrap:anywhere; position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center; z-index:1; background:radial-gradient(ellipse at center,#1c2425cf,transparent 68%),#0b0e11; }
+    .screen .empty .ico { margin:0 auto; color:var(--lime); }
+    .screen .empty button { margin:14px auto 0; min-height:34px; }
+    .deck,.edit-bar { padding:14px 18px; gap:12px; border-top:1px solid var(--line); }
+    .legend { flex-wrap:wrap; gap:10px 20px; font-size:13px; color:#bec6ca; }
+    .legend span { gap:7px; white-space:nowrap; }
+    .key-box { width:11px; height:11px; border-radius:2px; border:2px solid #abff3b; }
+    .key-box.candidate { border-color:#ffae40; }
+    .legend .ico { color:#fed25e; width:19px; }
+    #toggle { font-size:14px; color:#eef1f2; }
+    #toggle.resume { background:var(--lime); color:#19240e; }
+    .deck .actions { gap:5px; }
+    .deck .flat { color:#d5dbdf; }
+    .deck .flat .ico { width:20px; height:20px; }
+    .deck .divider,.engine .divider { display:block; width:1px; height:18px; margin-inline:6px; background:#3b4045; flex:none; }
+    .rail { display:flex; flex-direction:column; gap:var(--gap); }
+    .rail .panel { padding:clamp(17px,1.5vw,23px); }
+    .readout { position:relative; isolation:isolate; display:flex; flex-direction:column; justify-content:space-between; gap:5px; min-height:204px; flex:.82; background:radial-gradient(ellipse 70% 140% at 88% 65%,#28312344,transparent),var(--panel); }
+    .paper-art { position:absolute; width:54%; height:100%; top:0; right:1px; z-index:-1; pointer-events:none; }
+    .statline { gap:13px; }
+    .number { font:500 clamp(58px,4.6vw,76px)/1 Bahnschrift,"Segoe UI",sans-serif; letter-spacing:-.05em; font-variant-numeric:tabular-nums; color:var(--lime); }
+    .statline .unit { padding-top:18px; color:#e8ebec; font-size:15px; }
+    .candidates { color:var(--muted); font-size:13px; display:flex; align-items:center; gap:6px; }
+    .candidates b { color:var(--orange); font-weight:600; font-family:var(--mono); }
+    #state { display:flex; align-items:center; gap:7px; height:34px; flex:none; font-size:12px; color:var(--dim); overflow:auto; scrollbar-width:thin; }
+    #state::-webkit-scrollbar { height:5px; }
+    .track { white-space:pre; display:inline-flex; align-items:center; gap:6px; flex:none; border-radius:5px; background:#253021; color:#d7f9a7; font:13px var(--mono); padding:5px 8px; }
+    .track.motion { background:#382d20; color:#ffc880; }
+    .performance { flex:1.22; min-height:254px; display:flex; flex-direction:column; justify-content:space-between; gap:12px; }
+    .stathead { display:flex; gap:9px; align-items:baseline; }
+    .stathead b { font:500 34px/1 Bahnschrift,"Segoe UI",sans-serif; letter-spacing:-.03em; }
+    .stathead span { font:13px var(--mono); color:var(--lime); }
+    .chart { flex:1; position:relative; min-height:55px; max-height:172px; }
+    .chart svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible; }
+    #chartLine { fill:none; stroke:var(--lime); stroke-width:2; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
+    .chart small { position:absolute; inset:0; display:grid; place-items:center; }
+    .metrics { display:grid; grid-template-columns:1fr 1fr 1fr; padding-top:15px; border-top:1px solid var(--line); gap:8px; }
+    dt { color:var(--muted); font-size:12px; }
+    dd { margin-top:4px; font:500 21px/1.2 Bahnschrift,"Segoe UI",sans-serif; white-space:nowrap; }
+    dd small { font:11px var(--mono); margin-left:4px; }
+    .capture { display:flex; flex-direction:column; gap:15px; justify-content:space-between; }
+    .capture .between { gap:6px; }
+    #queue { padding:0; min-height:26px; font-size:13px; color:var(--muted); gap:4px; }
+    #queue:not(:disabled):hover { color:var(--lime); background:none; }
+    .split { flex:1; min-width:0; gap:2px; background:#0f1114; border:1px solid var(--line); padding:3px; border-radius:10px; }
+    .split label { flex:1; cursor:pointer; position:relative; }
+    .split input { position:absolute; opacity:0; width:1px; }
+    .split span { display:block; text-align:center; padding:8px 3px; border-radius:7px; white-space:nowrap; color:var(--muted); font-size:13px; }
+    .split input:checked+span { color:white; background:#2b3036; box-shadow:0 1px 4px #0003; }
+    .split input:disabled+span { cursor:default; }
+    #record { min-height:44px; padding:0 17px; }
+    #progress { color:var(--muted); font-size:12px; line-height:1.6; }
+    #progress.alert,#errors { color:var(--red); }
+    progress { width:100%; height:4px; border:0; border-radius:3px; overflow:hidden; accent-color:var(--red); }
+    progress::-webkit-progress-bar { background:#323639; }
+    progress::-webkit-progress-value { background:var(--red); }
+    .engine,.keys { gap:9px; flex-wrap:wrap; }
+    footer { min-height:var(--foot); color:var(--dim); font-size:12px; }
+    .engine .ico { width:16px; height:16px; }
+    .engine .mono { color:#b2b9bf; }
+    .engine .divider { height:12px; margin-inline:1px; }
+    kbd { font:12px var(--mono); border:1px solid #373c40; border-radius:4px; min-width:20px; padding:2px 5px; text-align:center; color:#bec6cc; }
+    .keys kbd:not(:first-child) { margin-left:7px; }
+    .edit-bar { border-top:0; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+    .edit-bar select { max-width:108px; }
+    #page { min-width:60px; text-align:center; font-size:13px; }
+    .review canvas { display:block; position:absolute; width:100%; height:100%; inset:0; object-fit:contain; cursor:crosshair; touch-action:none; }
+    .review canvas.readonly { cursor:default; touch-action:auto; }
+    .review-bottom { gap:10px; padding:15px 18px; border-top:1px solid var(--line); flex-wrap:wrap; }
+    #sampleInfo { min-height:40px; display:flex; align-items:center; font-size:13px; color:#d2d9de; }
+    .dataset,.edit-tools { display:flex; flex-direction:column; justify-content:center; gap:16px; }
+    .dataset { flex:1; }
+    .dataset .metrics { padding-top:0; border-top:0; }
+    .dataset .metrics dd { font-size:25px; }
+    #download { min-height:36px; color:#d1f9a4; }
+    .edit-tools { flex:1; }
+    #actions { display:grid; grid-template-columns:1fr 1fr; gap:9px; }
+    #actions .main { grid-column:1/-1; }
+    #exclude { color:var(--red); }
+    #trialNote { color:#90e6ff; }
+    #tryModel { min-width:103px; color:#c7f882; border-color:#48583c; background:#273023; }
+    #tryModel:hover { background:#36462a; }
+    .toast { position:fixed; bottom:24px; left:50%; transform:translateX(-50%); max-width:min(90%,560px); z-index:30; background:#23282c; border:1px solid #434a50; border-radius:10px; padding:12px 18px; box-shadow:0 6px 30px #0006; overflow-wrap:anywhere; }
+    .toast:empty { display:none; }
+    dialog { width:min(400px,90vw); background:var(--panel); border:1px solid #383e45; padding:22px; color:var(--ink); border-radius:var(--radius); }
+    dialog::backdrop { background:#0009; }
+    dialog p { margin:12px 0 20px; color:var(--muted); }
+    dialog .actions { justify-content:flex-end; }
+    @media (max-height:810px) and (min-width:951px) {
+      :root { --top:64px; --foot:44px; --margin:16px; --gap:12px; }
+      .workspace { min-height:max(548px,100svh - 125px); }
+      .rail .panel { padding:15px 18px; }
+      .readout { min-height:181px; gap:4px; }
+      .number { font-size:52px; }
+      .performance { min-height:224px; gap:9px; }
+      .stathead b { font-size:28px; }
+      .metrics { padding-top:11px; }
+      .capture,.dataset,.edit-tools { gap:11px; }
+      .deck,.edit-bar,.review-bottom { padding-block:10px; }
+    }
+    @media (max-width:1100px) {
+      :root { --pad:18px; --gap:12px; }
+      .workspace { grid-template-columns:minmax(0,1fr) 318px; }
+      .legend { gap:12px; font-size:12px; }
+      .brand small,.deck .divider { display:none; }
+      .deck { padding-inline:12px; }
+      .global { gap:11px; }
+      .rail .panel { padding:16px; }
+      #record { padding:0 12px; }
+      .engine .divider,.keys { display:none; }
+    }
+    @media (max-width:950px) {
+      :root { --margin:15px; --top:66px; --foot:48px; }
+      .workspace { display:flex; flex-direction:column; }
+      .viewer:not(:fullscreen):not(.expanded) .screen, .review { flex:none; height:auto; max-height:67svh; width:100%; aspect-ratio:4/3; }
+      .rail { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+      .performance { grid-column:2; grid-row:1/3; }
+      .readout { min-height:190px; }
+      .capture { grid-column:1; }
+      .reviewing .capture { grid-column:1/-1; }
+      .global .status { display:none; }
+      .workspace { min-height:0; }
+      nav { gap:4px; }
+      nav button { padding-inline:11px; font-size:14px; }
+      .brand { gap:8px; }
+      .logo { width:32px; height:32px; }
+      .keys { display:none; }
+      .global a.button { font-size:12px; padding-inline:11px; }
+    }
+    @media(max-width:675px) {
+      :root { --pad:12px; --margin:12px; --gap:12px; --radius:13px; }
+      .mast .wrap { display:flex; flex-wrap:wrap; justify-content:space-between; padding-top:11px; gap:6px; }
+      h1 { font-size:18px; }
+      .global .status { display:flex; font-size:12px; }
+      .global .status span:last-child { max-width:75px; overflow:hidden; text-overflow:ellipsis; }
+      .global a.button { min-height:33px; }
+      nav { order:3; width:100%; }
+      nav button { flex:1; min-height:44px; }
+      nav button[aria-pressed=true]::after { left:18%; right:18%; }
+      .rail { display:flex; }
+      .rail .panel { padding:15px; }
+      .readout { order:1; min-height:170px; gap:4px; }
+      .number { font-size:46px; }
+      .paper-art { width:46%; right:8px; }
+      .capture { order:2; gap:12px; }
+      .performance { order:3; min-height:233px; gap:10px; }
+      .dataset { order:3; }
+      .chart { min-height:68px; }
+      .hud { inset:10px 10px auto; }
+      .badge { padding:5px 8px; font-size:11px; gap:7px; }
+      .hud .mono,.badge b { font-size:11px; }
+      .badge .resolution { display:none; }
+      .deck { flex-wrap:wrap; padding:10px 13px; gap:8px; }
+      .legend { width:100%; justify-content:space-around; }
+      .deck .actions { width:100%; justify-content:space-between; }
+      #toggle { flex:1; }
+      .deck .flat { width:46px; }
+      .engine { padding:14px 0; font-size:11px; gap:6px; }
+      .edit-bar,.review-bottom { padding:9px; gap:8px; }
+      .edit-bar .row { gap:6px; }
+      .edit-bar button,.edit-bar select,.review-bottom button { min-height:36px; padding-inline:10px; font-size:13px; }
+      .edit-bar .square { width:32px; }
+      .edit-bar #page { min-width:45px; }
+      #tryModel { min-width:87px; }
+      #sampleInfo { min-height:19px; }
+      .review-bottom { flex-direction:column; align-items:flex-start; }
+      .review-bottom .actions { width:100%; }
+      .review-bottom:has(#editButtons[hidden]) #sampleInfo { min-height:65px; }
+      .review-bottom button { flex:1; }
+      .review .empty { padding:5px; }
+      .empty strong { font-size:15px; }
+      .status { gap:6px; }
+      .viewer.expanded .deck,.viewer:fullscreen .deck { padding-bottom:max(12px,env(safe-area-inset-bottom)); }
+    }
+    @media(max-width:370px) {
+      .global .status { display:none; }
+      .rail .panel { padding:12px; }
+      #record { padding-inline:10px; gap:4px; }
+      .split span { font-size:12px; }
+    }
+    @media(prefers-reduced-motion:reduce) { * { transition:none!important; } }
+
   </style>
 </head>
 <body>
-  <main>
-    <a href="http://127.0.0.1:8769/">← 返回小车控制台</a>
-    <header><h1>纸团高速追踪</h1><span id="modelLabel" class="note">正在确认模型…</span><div class="tools"><a href="#collection">采集与标注 ↓</a><button id="toggle" type="button">定格看框</button></div></header>
-    <div class="workspace">
-    <section aria-label="相机直播">
-    <figure>
-      <div class="screen">
-        <img id="video" src="/stream.mjpg" alt="车头视角，显示纸团检测框、编号和最近的运动轨迹">
-        <img id="still" hidden alt="定格的原始采样画面及其检测结果">
+  <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
+    <defs>
+      <symbol id="i-focus" viewBox="0 0 24 24"><path d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4m-6 0H5a2 2 0 0 1-2-2v-4 M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"/></symbol>
+      <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 6h10v12H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2ZM14 10l7-4v12l-7-4Z"/></symbol>
+      <symbol id="i-edit" viewBox="0 0 24 24"><path d="M3 3h4v4H3ZM17 17h4v4h-4ZM17 3h4v4h-4ZM3 17h4v4H3ZM7 5h10M7 19h10M19 7v10M5 7v10"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H4m6-6-6 6 6 6"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+      <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M6 4v16l14-8Z"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24"><path d="M3 9V3h6M15 3h6v6M3 15v6h6m6 0h6v-6"/></symbol>
+      <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6"/></symbol>
+      <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
+      <symbol id="i-trace" viewBox="0 0 24 24"><path d="M2 18C8 4 14 4 21 10m-5 0h5V5"/></symbol>
+      <symbol id="i-stats" viewBox="0 0 24 24"><path d="m2 12 5 0 3-8 4 16 3-8h5"/></symbol>
+      <symbol id="i-record" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"/></symbol>
+      <symbol id="i-stop" viewBox="0 0 24 24"><path d="M5 5h14v14H5Z"/></symbol>
+      <symbol id="i-cpu" viewBox="0 0 24 24"><path d="M5 5h14v14H5ZM9 9h6v6H9ZM9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></symbol>
+      <symbol id="i-dataset" viewBox="0 0 24 24"><path d="M20 6c0 4-16 4-16 0s16-4 16 0Zm0 0v12c0 4-16 4-16 0V6m0 6c0 4 16 4 16 0"/></symbol>
+      <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 5 3 11l6 6M3 11h11a6 6 0 0 1 6 6v2"/></symbol>
+      <symbol id="i-clear" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15m-9 4v7m4-7v7"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+      <symbol id="i-photo" viewBox="0 0 24 24"><path d="M3 6h4l2-3h6l2 3h4v14H3Zm13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0Z"/></symbol>
+    </defs>
+  </svg>
+  <header class="mast">
+    <div class="wrap">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+          <path d="M4 14V6h8m15 0h9v8m0 12v8h-9m-15 0H4v-8" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linejoin="round"/>
+          <path fill="currentColor" d="m8 19 22-8-6 19-7-6 9-10-12 8Z"/><path fill="currentColor" opacity=".6" d="m16 25 3 2-3 2Z"/>
+        </svg>
+        <h1>纸团追踪</h1><small>WHEELTEC<br>C30D</small>
       </div>
-      <figcaption class="status"><strong id="state" role="status">正在连接车头相机…</strong><span id="detail">YOLO26n · RTX 3090</span></figcaption>
-    </figure>
-    <dl>
-      <div><dt>相机 FPS</dt><dd id="camera">—</dd></div>
-      <div><dt>电脑接收 FPS</dt><dd id="received">—</dd></div>
-      <div><dt>纸团识别 FPS</dt><dd id="tracked">—</dd></div>
-      <div><dt>单帧识别耗时</dt><dd id="time">—</dd></div>
-    </dl>
-    <p class="note">绿框是 YOLO 识别到的纸团，橙框是浅色运动候选，黄线是最近的轨迹。「定格看框」可查看过去 5 秒内最近一张有框画面，也可继续直播。</p>
-    </section>
-    <section class="panel" id="collection" aria-label="采集与标注">
-      <div class="row">
-        <h2>纸团数据集</h2>
-        <div class="tools">
-          <select id="split" aria-label="本轮用途"><option value="train">训练集</option><option value="val">验证集</option></select>
-          <button class="primary" id="record" disabled>开始采集</button>
-        </div>
+      <nav aria-label="工作区">
+        <button id="liveTab" aria-pressed="true" aria-controls="viewer"><svg class="ico" aria-hidden="true"><use href="#i-camera"/></svg> 实时追踪</button>
+        <button id="reviewTab" aria-pressed="false" aria-controls="collection"><svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg> 数据标注<span hidden id="pending"></span></button>
+      </nav>
+      <div class="row global">
+        <div id="connection" class="status" role="status"><i class="dot"></i><span id="linkText">连接中</span></div>
+        <a class="button" href="http://127.0.0.1:8769/"><svg class="ico" aria-hidden="true"><use href="#i-back"/></svg> 控制台</a>
       </div>
-      <p class="note" id="progress">正在连接采集服务…</p>
-      <p id="count"></p>
-      <div class="row bar">
-        <div class="tools">
-          <select id="filter" aria-label="样本状态">
-            <option value="pending">待复核</option><option value="approved">已确认</option><option value="excluded">已排除</option>
-          </select>
-          <span id="page"></span>
-        </div>
-        <div class="tools">
-          <button id="prev" disabled>上一张</button><button id="next" disabled>下一张</button>
-        </div>
-      </div>
-      <div class="row">
-        <div id="sampleInfo"></div>
-        <div class="tools"><button id="tryModel" type="button" class="primary" hidden>试识别这张</button></div>
-      </div>
-      <div class="review">
-        <canvas id="editor" hidden aria-label="原图标签编辑，拖动新增纸团框，点框删除"></canvas>
-        <div id="empty">正在读取样本…</div>
-      </div>
-      <div class="row" id="actions" hidden>
-        <div class="tools">
-          <button id="accept" class="primary">确认框</button><button id="background">确认空背景</button>
-          <button id="exclude">排除</button>
-        </div>
-        <div class="tools"><button id="undo">撤销</button><button id="clear">清空框</button></div>
-      </div>
-      <p class="note" id="editNote">在原图上拖动补框，点框删除。只标纸团，每个纸团一个框。换场景后再采验证集。</p>
-      <p class="note" id="trialNote" hidden>蓝框是当前模型对这张原图的预测。翻页可继续试识别，原有标注保持不变。</p>
-      <p id="errors" role="alert"></p>
-      <div class="row bar">
-        <span class="note" id="exportInfo">仅导出已确认样本 · 0 Paper</span>
-        <a id="download" class="download" aria-disabled="true" download>下载 YOLO 数据集</a>
-      </div>
-    </section>
     </div>
+  </header>
+  <main class="wrap">
+    <div class="workspace" id="workspace">
+      <figure class="panel viewer" id="viewer" aria-label="实时相机" data-mode="waiting">
+        <div class="screen" id="screen">
+          <img id="video" alt="车头相机，带纸团识别框和运动轨迹">
+          <img id="still" hidden alt="带标注的相机定格画面">
+          <div class="hud">
+            <span class="badge"><i class="dot"></i><b id="liveMode">待连接</b><span>车头相机</span></span>
+            <span class="badge mono"><span id="resolution" class="resolution">CAM 01</span><span id="detail"># —</span></span>
+          </div>
+          <div class="empty" id="waiting">
+            <svg class="ico" aria-hidden="true"><use href="#i-camera"/></svg>
+            <strong id="waitTitle">正在连接车头相机</strong>
+            <span id="waitDetail">等待第一帧画面</span>
+            <button type="button" hidden id="retry">重新连接</button>
+          </div>
+        </div>
+        <figcaption class="deck between">
+          <div class="legend">
+            <span><i class="key-box"></i>已识别纸团</span>
+            <span><i class="key-box candidate"></i>运动候选</span>
+            <span><svg class="ico" aria-hidden="true"><use href="#i-trace"/></svg> 运动轨迹</span>
+          </div>
+          <div class="actions">
+            <button id="toggle" title="定格最近 5 秒内最后一张带框画面，没有时使用当前帧" disabled><svg class="ico" aria-hidden="true"><use href="#i-pause"/></svg> <span id="toggleLabel">定格看框</span></button>
+            <i class="divider"></i>
+            <button class="flat square" id="save" title="保存最近带框的画面" aria-label="保存带框画面" disabled><svg class="ico" aria-hidden="true"><use href="#i-save"/></svg></button>
+            <button class="flat square" id="full" title="全屏查看" aria-label="全屏查看"><svg class="ico" aria-hidden="true"><use href="#i-expand"/></svg></button>
+          </div>
+        </figcaption>
+      </figure>
+      <section class="panel editor-panel" id="collection" aria-label="样本标注" hidden>
+        <div class="between edit-bar">
+          <div class="row">
+            <select id="filter" aria-label="样本状态" disabled>
+              <option value="pending">待复核</option><option value="approved">已确认</option><option value="excluded">已排除</option>
+            </select>
+            <span id="page" class="mono">—</span>
+          </div>
+          <div class="row">
+            <button id="prev" class="square" title="上一张" aria-label="上一张" disabled><svg class="ico" aria-hidden="true"><use href="#i-left"/></svg></button>
+            <button id="next" class="square" title="下一张" aria-label="下一张" disabled><svg class="ico" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+            <button id="tryModel" type="button" hidden>试识别这张</button>
+          </div>
+        </div>
+        <div class="review">
+          <canvas id="editor" hidden aria-label="拖动新增纸团框，点框删除"></canvas>
+          <div id="empty" class="empty">正在读取样本…</div>
+        </div>
+        <div class="between review-bottom">
+          <span id="sampleInfo"></span>
+          <div class="actions" id="editButtons" hidden>
+            <button id="undo"><svg class="ico" aria-hidden="true"><use href="#i-undo"/></svg> 撤销</button><button id="clear"><svg class="ico" aria-hidden="true"><use href="#i-clear"/></svg> 清空框</button>
+          </div>
+        </div>
+      </section>
+      <aside class="rail" aria-label="追踪与采集信息">
+        <section class="panel readout" id="readout">
+            <svg class="paper-art" viewBox="0 0 194 168" aria-hidden="true">
+              <defs>
+                <pattern id="pins" width="11" height="11" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r=".8" fill="#abc894" opacity=".33"/></pattern>
+                <linearGradient id="fold" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#c6fb72" stop-opacity=".35"/><stop offset="1" stop-color="#adf768" stop-opacity=".05"/></linearGradient>
+              </defs>
+              <rect x="19" y="14" width="160" height="140" fill="url(#pins)"/>
+              <path d="M53 47V34h13m74 0h13v13m0 74v13h-13m-74 0H53v-13" fill="none" stroke="#bdf369" stroke-width="1.8"/>
+              <g stroke="#c8f98b" stroke-width="1.05" fill="url(#fold)" stroke-linejoin="round">
+                <path d="m67 79 8-16 14-4 8-13 22 8 4 8 14 7 3 20-8 12-2 10-20 9-11-4-14 1-10-13-9-7 4-9Z"/>
+                <path d="m75 63 13 10 1-14 13 5-5-18m5 18 17-10-6 14 10-6 1 13 13-6-4 16 7 4-11 1 3 11-14 2 12 8-24-1 4 10-15-12-10 9 2-15-12 2 4-16-13 9 4-9-3-9 21-6-9 15 17-7-8-8 14-9 11 4-7 11 18-4 5 15-16-3 5 16-16-9 4 16-11-2-8-6 15-8-6-13 10-2 7 8-11 7-7 14m-8-6-8-14m34-1 11-12m5 15-11 13M96 81l17 6" fill="none"/>
+                <path d="m67 79 21-6-9 15-9 0Z M88 73l14-9 4 15-10 2ZM113 68l11 7-18 4ZM129 90l-11 13-5-16ZM87 102l15-8-6-13ZM106 110l12-7 12 8Z"/>
+              </g>
+              <path d="M5 139q24-29 56-32" fill="none" stroke="#c0ef6b" stroke-dasharray="3 5" stroke-linecap="round" opacity=".75"/>
+              <circle cx="6" cy="139" r="3" fill="#c0ef6b"/>
+            </svg>
+          <h2><svg class="ico" aria-hidden="true"><use href="#i-focus"/></svg> 识别结果</h2>
+          <div class="statline">
+            <b class="number" id="detected">—</b><span class="unit">个纸团</span>
+          </div>
+          <div class="candidates">运动候选 <b id="moving">—</b></div>
+          <div id="state"></div>
+        </section>
+        <section class="panel performance" id="performance">
+          <div class="between"><h2><svg class="ico" aria-hidden="true"><use href="#i-stats"/></svg> 识别帧率</h2><small>最近 30 秒</small></div>
+          <div class="stathead"><b id="tracked">—</b><span>FPS</span></div>
+          <div class="chart">
+            <svg viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="fill" x1="0" x2="0" y1="0" y2="1">
+                  <stop stop-color="#bdf668" stop-opacity=".22"/><stop offset="1" stop-color="#bdf668" stop-opacity="0"/>
+                </linearGradient>
+              </defs>
+              <path d="M0 5h300M0 40h300M0 75h300" stroke="#373f40" stroke-dasharray="3 4" fill="none"/>
+              <path id="chartArea" fill="url(#fill)"/><path id="chartLine"/>
+            </svg>
+            <small id="graphStatus">等待帧率数据</small>
+          </div>
+          <dl class="metrics">
+            <div><dt>相机帧率</dt><dd><span id="camera">—</span><small>FPS</small></dd></div>
+            <div><dt>接收帧率</dt><dd><span id="received">—</span><small>FPS</small></dd></div>
+            <div><dt>推理耗时</dt><dd><span id="time">—</span><small>ms</small></dd></div>
+          </dl>
+        </section>
+        <section id="dataset" class="panel dataset" hidden>
+          <div class="between"><h2><svg class="ico" aria-hidden="true"><use href="#i-dataset"/></svg> 数据集</h2><small>0 · Paper</small></div>
+          <dl class="metrics">
+            <div><dt>训练集</dt><dd id="trainCount">—</dd></div>
+            <div><dt>验证集</dt><dd id="valCount">—</dd></div>
+            <div><dt>纸团框</dt><dd id="boxCount">—</dd></div>
+          </dl>
+          <div class="subtle" id="exportInfo">仅导出已确认样本</div>
+          <a id="download" class="button" aria-disabled="true" download><svg class="ico" aria-hidden="true"><use href="#i-save"/></svg> 下载 YOLO 数据集</a>
+        </section>
+        <section class="panel edit-tools" id="reviewTools" hidden>
+          <h2><svg class="ico" aria-hidden="true"><use href="#i-edit"/></svg> <span id="toolTitle">标注工具</span></h2>
+          <p id="editNote" class="subtle">在纸团上拖动画框，点框删除。每个纸团标一个框。</p>
+          <p class="subtle" id="trialNote" hidden>蓝框显示当前模型的预测。可以翻页连续试识别，原标注会保留。</p>
+          <div id="actions" hidden>
+            <button id="accept" class="main"><svg class="ico" aria-hidden="true"><use href="#i-check"/></svg> 确认标注</button>
+            <button id="background">确认空背景</button><button id="exclude">排除样本</button>
+          </div>
+        </section>
+        <section class="panel capture" id="capture">
+          <div class="between">
+            <h2><svg class="ico" aria-hidden="true"><use href="#i-photo"/></svg> 数据采集</h2>
+            <button class="flat" id="queue" disabled><span id="count">待复核 —</span><svg class="ico" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+          </div>
+          <div class="row">
+            <div class="split" role="radiogroup" aria-label="本轮用途">
+              <label><input name="split" type="radio" value="train" checked disabled><span>训练集</span></label>
+              <label><input name="split" type="radio" value="val" disabled><span>验证集</span></label>
+            </div>
+            <button class="main" id="record" disabled><svg class="ico" aria-hidden="true"><use href="#i-record"/></svg> <span id="recordLabel">开始采集</span></button>
+          </div>
+          <progress hidden id="meter" max="180" value="0" aria-label="采集进度"></progress>
+          <p id="progress" role="status">正在连接采集服务…</p>
+        </section>
+      </aside>
+    </div>
+    <footer class="between">
+      <div class="engine"><svg class="ico" aria-hidden="true"><use href="#i-cpu"/></svg> <span id="modelLabel" class="mono">YOLO26n</span><i class="divider"></i><span id="engine">正在读取模型</span><span class="mono" id="version"></span></div>
+      <div class="keys" id="shortcuts"><kbd>空格</kbd>定格 / 直播 <kbd>F</kbd>全屏</div>
+      <div class="keys" id="reviewKeys" hidden><kbd>←</kbd><kbd>→</kbd>翻页 <kbd>Ctrl Z</kbd>撤销</div>
+    </footer>
+    <div class="toast" id="errors" role="alert"></div>
+    <dialog id="discard" aria-labelledby="discardTitle">
+      <h2 id="discardTitle">放弃本张的修改？</h2>
+      <p>离开这张图会丢失尚未保存的标注。</p>
+      <form method="dialog" class="actions"><button value="stay">继续编辑</button><button value="leave" class="stop">放弃修改</button></form>
+    </dialog>
   </main>
   <script>
+    'use strict';
     const get = id => document.getElementById(id);
-    const video = get('video');
-    const still = get('still');
-    let paused = false;
-    let revision = 0;
-    let retry = 0;
-    let statusFailures = 0;
-    let nextReconnect = 0;
-    let stillUrl;
-    function clearMetrics() { for (const id of ['camera','received','tracked','time']) get(id).textContent = '—'; }
-    function reconnectStream() {
-      if (paused || retry) return;
-      retry = setTimeout(() => {
-        retry = 0;
-        if (!paused) video.src = '/stream.mjpg?t='+Date.now();
-      }, 900);
-      video.removeAttribute('src');
+    function label(id, text) {
+      const element = get(id);
+      if (element.textContent !== String(text)) element.textContent = text;
     }
-    video.onerror = reconnectStream;
-    get('toggle').onclick = async () => {
-      const toggle = get('toggle');
-      revision++;
-      clearTimeout(retry); retry = 0;
-      if (paused) {
-        paused = false;
-        video.src = '/stream.mjpg?t='+Date.now();
-        toggle.disabled = true;
-        toggle.textContent = '定格看框';
-        get('state').textContent = '正在恢复直播…';
+    const icon = (id, name) => get(id).querySelector('use').setAttribute('href', '#i-'+name);
+    const viewer = get('viewer'), video = get('video'), still = get('still');
+    const trialPage = Number(new URLSearchParams(location.search).get('trial'));
+    const trialRequested = Number.isSafeInteger(trialPage) && trialPage > 0;
+    let reviewing = trialRequested || location.hash === '#collection';
+    let toastTimer, liveTimer, dataTimer, reconnectTimer;
+    let revision = 0, held = null, takingFrame = false;
+    let samples = [];
+
+    function notify(message) {
+      clearTimeout(toastTimer);
+      label('errors', message);
+      toastTimer = setTimeout(() => label('errors',''), 4800);
+    }
+    function connection(text, state = '') {
+      get('connection').className = 'status '+state;
+      label('linkText', text);
+    }
+    function showModel(model) {
+      if (!model || get('version').title === model.sha256) return;
+      label('modelLabel', model.paper_only ? 'YOLO26n · 纸团单类' : 'YOLO26n · 五类');
+      const device = model.provider === 'CUDAExecutionProvider' ? 'CUDA' : model.provider;
+      label('engine', device+' · '+model.width+' × '+model.height+' · 阈值 '+model.threshold.toFixed(2));
+      label('version', '#'+model.sha256.slice(0,8));
+      get('version').title = model.sha256;
+    }
+    function showTracks(tracks) {
+      label('detected', tracks ? tracks.filter(t => t.source === 'yolo').length : '—');
+      label('moving', tracks ? tracks.filter(t => t.source === 'motion').length : '—');
+      const state = get('state');
+      if (!tracks?.length) {
+        state.textContent = !tracks ? '等待相机画面' : held ? '该帧未检出目标' : '等待纸团进入画面';
         return;
       }
-      toggle.disabled = true;
-      let url;
+      state.replaceChildren(...tracks.map(t => {
+        const tag = document.createElement('span');
+        tag.className = t.source === 'motion' ? 'track motion' : 'track';
+        tag.textContent = '#'+t.id+(t.source === 'yolo' && t.confidence != null
+          ? '  '+Math.round(100*t.confidence)+'%' : '  运动');
+        return tag;
+      }));
+    }
+    function metrics(status) {
+      for (const [id,key] of [['tracked','tracked_fps'],['received','received_fps'],
+                              ['camera','camera_fps'],['time','inference_ms']]) {
+        label(id, status?.[key]?.toFixed(1) ?? '—');
+      }
+      const now = performance.now();
+      if (Number.isFinite(status?.tracked_fps)) {
+        samples.push({at:now, fps:status.tracked_fps});
+        samples = samples.filter(s => now-s.at <= 30000);
+      } else samples = [];
+      const ready = samples.length > 1;
+      get('graphStatus').hidden = ready;
+      label('graphStatus', held ? '已定格，帧率暂停更新' : '等待帧率数据');
+      const ceiling = Math.max(35, Math.ceil(Math.max(0,...samples.map(s => s.fps))/5)*5+5);
+      const pts = samples.map(s => [(300-(now-s.at)/100).toFixed(1), (75-s.fps/ceiling*70).toFixed(1)]);
+      const line = ready ? 'M'+pts.join(' L') : '';
+      get('chartLine').setAttribute('d',line);
+      get('chartArea').setAttribute('d',ready ? line+' L300 80 L'+pts[0][0]+' 80 Z' : '');
+    }
+    function mode(value, sequence) {
+      viewer.dataset.mode = value;
+      const img = held ? still : video;
+      const waiting = value === 'waiting';
+      get('waiting').hidden = !waiting;
+      label('liveMode', waiting ? '待连接' : held ? '定格' : 'LIVE');
+      label('resolution', waiting ? 'CAM 01' : img.naturalWidth+' × '+img.naturalHeight);
+      label('detail', '#'+(sequence ?? '—'));
+      get('toggle').disabled = get('save').disabled = waiting || takingFrame;
+    }
+    function waiting(message = '') {
+      mode('waiting');
+      connection(message ? '正在重连' : '连接中','pending');
+      label('waitTitle', message ? '等待相机恢复' : '正在连接车头相机');
+      label('waitDetail', message || '等待第一帧画面');
+      get('retry').hidden = !message;
+      showTracks(null);
+      metrics(null);
+    }
+    const live = () => !reviewing && !document.hidden && !held;
+    async function refresh(current, failures = 0) {
+      if (revision !== current || !live()) return;
       try {
-        const response = await fetch('/snapshot.jpg', {cache:'no-store',signal:AbortSignal.timeout(3000)});
-        if (!response.ok) throw new Error();
-        const tracks = JSON.parse(response.headers.get('X-Paper-Tracks') || '[]');
-        url = URL.createObjectURL(await response.blob());
-        still.src = url;
-        await still.decode();
-        if (stillUrl) URL.revokeObjectURL(stillUrl);
-        stillUrl = url;
-        paused = true; revision++;
-        still.hidden = false; video.hidden = true; video.removeAttribute('src');
-        toggle.textContent = '继续直播';
-        get('state').textContent = tracks.length ? '已定格 · '+tracks.map(trackLabel).join('、') : '已定格 · 近期未检测到纸团';
-        get('detail').textContent = '采样帧 #'+response.headers.get('X-Sequence');
-        clearMetrics();
-      } catch {
-        if (url) URL.revokeObjectURL(url);
-        get('state').textContent = '暂时无法定格，正在等待实时画面';
-      } finally { toggle.disabled = false; }
-    };
-    const trackLabel = t => (t.source === 'motion' ? '运动候选 #' : '纸团 #')+t.id;
-    async function refresh() {
-      const current = revision;
-      try {
-        if (paused) return;
-        const response = await fetch('/status', {cache:'no-store',signal:AbortSignal.timeout(2000)});
+        const response = await fetch('/status',{cache:'no-store',signal:AbortSignal.timeout(2200)});
         if (!response.ok) throw new Error();
         const s = await response.json();
         if (revision !== current) return;
-        const model = s.model;
-        get('modelLabel').textContent = model
-          ? (model.paper_only ? '纸团专用' : '原五类')+' · '+model.width+'×'+model.height+' · 阈值 '+model.threshold.toFixed(2)+' · '+model.sha256.slice(0,8)
-          : 'YOLO26n · RTX 3090';
-        statusFailures = 0;
-        if (s.online && video.naturalWidth && !still.hidden) {
-          video.hidden = false; still.hidden = true;
-          still.removeAttribute('src'); URL.revokeObjectURL(stillUrl); stillUrl = undefined;
-          get('toggle').disabled = false;
+        showModel(s.model);
+        failures = 0;
+        if (s.online && video.naturalWidth) {
+          mode('live',s.sequence);
+          connection('相机在线','healthy');
+          showTracks(s.tracks);
+          metrics(s);
+        } else {
+          waiting(s.error?.includes('Connection refused') ? '请检查小车和 8769 相机隧道' : s.error);
         }
-        const labels = s.tracks.map(trackLabel);
-        get('state').textContent = s.online ? (labels.join('、') || '画面中未识别到纸团') : '等待新画面';
-        get('detail').textContent = s.online ? '采样帧 #'+s.sequence+' · YOLO26n'
-          : (s.error?.includes('Connection refused') ? '等待小车连接到 8769 相机隧道' : (s.error || '等待相机与电脑连接'));
-        for (const [id,key] of [['camera','camera_fps'],['received','received_fps'],['tracked','tracked_fps']]) {
-          get(id).textContent = s[key] ? s[key].toFixed(1) : '—';
-        }
-        get('time').textContent = s.inference_ms == null ? '—' : s.inference_ms+' ms';
       } catch {
-        if (revision === current) {
-          get('state').textContent='追踪服务连接中断'; get('detail').textContent='正在重连'; clearMetrics();
-          get('modelLabel').textContent='正在确认模型…';
-          if (++statusFailures >= 2 && Date.now() >= nextReconnect) {
-            nextReconnect = Date.now() + 8000; reconnectStream();
-          }
-        }
-      } finally { setTimeout(refresh, 400); }
+        if (revision !== current) return;
+        waiting('追踪服务暂时断开，正在自动重连');
+        if (++failures >= 2) return retryStream();
+      }
+      liveTimer = setTimeout(() => refresh(current,failures), 500);
     }
-    refresh();
+    function stopStream() {
+      revision++;
+      clearTimeout(liveTimer);
+      clearTimeout(reconnectTimer);
+      video.onerror = null;
+      video.removeAttribute('src');
+    }
+    function retryStream() {
+      stopStream();
+      if (!live()) return;
+      waiting('视频流已中断，正在自动重连');
+      reconnectTimer = setTimeout(syncStream, 2000);
+    }
+    function syncStream() {
+      stopStream();
+      if (reviewing || document.hidden) return;
+      if (held) {
+        connection('已定格','pending');
+        return;
+      }
+      waiting();
+      video.onerror = retryStream;
+      video.src = '/stream.mjpg?t='+Date.now();
+      refresh(revision);
+    }
+    get('retry').onclick = syncStream;
+    function freezeUI() {
+      still.hidden = !held;
+      video.hidden = !!held;
+      get('toggle').classList.toggle('resume',!!held);
+      icon('toggle', held ? 'play' : 'pause');
+      label('toggleLabel', held ? '继续直播' : '定格看框');
+      get('save').title = held ? '保存这张定格画面' : '保存最近带框的画面';
+      get('toggle').title = held ? '返回实时画面' : '优先定格最近 5 秒内最后一张带框画面，否则使用当前帧';
+    }
+    async function snapshot(save) {
+      if (takingFrame) return;
+      const current = revision;
+      let url;
+      takingFrame = true;
+      get('toggle').disabled = get('save').disabled = true;
+      try {
+        let frame = held;
+        if (!frame) {
+          const response = await fetch('/snapshot.jpg',{cache:'no-store',signal:AbortSignal.timeout(3500)});
+          if (!response.ok) throw new Error();
+          url = URL.createObjectURL(await response.blob());
+          frame = {url, sequence:response.headers.get('X-Sequence'),
+                   tracks:JSON.parse(response.headers.get('X-Paper-Tracks') || '[]')};
+        }
+        if (revision !== current) return;
+        if (save) {
+          const link = document.createElement('a');
+          link.href = frame.url;
+          link.download = 'paper-'+frame.sequence+'.jpg';
+          link.click();
+          if (url) setTimeout(() => URL.revokeObjectURL(frame.url), 30000);
+          url = null;
+        } else {
+          still.src = url;
+          await still.decode();
+          if (revision !== current) return;
+          held = frame;
+          url = null;
+          freezeUI();
+          syncStream();
+          mode('held',frame.sequence);
+          showTracks(frame.tracks);
+          metrics(null);
+        }
+      } catch {
+        if (revision === current) notify('未能读取画面，请等直播恢复后再试');
+      } finally {
+        if (url) URL.revokeObjectURL(url);
+        takingFrame = false;
+        get('toggle').disabled = get('save').disabled = viewer.dataset.mode === 'waiting';
+      }
+    }
+    get('toggle').onclick = () => {
+      if (!held) return snapshot(false);
+      still.removeAttribute('src');
+      URL.revokeObjectURL(held.url);
+      held = null;
+      freezeUI();
+      syncStream();
+    };
+    get('save').onclick = () => snapshot(true);
 
+    const expanded = () => document.fullscreenElement === viewer || viewer.classList.contains('expanded');
+    function fullState() {
+      const title = expanded() ? '退出全屏' : '全屏查看';
+      icon('full', expanded() ? 'shrink' : 'expand');
+      get('full').title = title;
+      get('full').setAttribute('aria-label',title);
+      (expanded() ? viewer : get('workspace').parentElement).append(get('errors'));
+    }
+    get('full').onclick = async () => {
+      if (document.fullscreenElement) return document.exitFullscreen();
+      if (viewer.requestFullscreen && !expanded()) {
+        try { await viewer.requestFullscreen(); return; } catch { /* Use the viewport below. */ }
+      }
+      viewer.classList.toggle('expanded');
+      fullState();
+    };
+    document.addEventListener('fullscreenchange',fullState);
+
+    // Only the annotation view fetches sample JPEGs. Recording lives on the server.
     const canvas = get('editor'), ctx = canvas.getContext('2d'), filter = get('filter');
-    let data, item, photo, boxes = [], undo = [], anchor, at = 0, busy = false, started = false;
-    const trialPage = Number(new URLSearchParams(location.search).get('trial'));
-    let prediction = null;
+    const splits = document.querySelectorAll('input[name=split]');
+    let data, item, photo, prediction, anchor, boxes = [], undo = [];
+    let at = 0, busy = false, recordingRequest = false, dataRevision = 0;
+    let connected = false, started = false;
     const api = async (path, body) => {
       const options = {cache:'no-store', signal:AbortSignal.timeout(5000)};
       if (body) Object.assign(options,{method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
@@ -222,38 +690,62 @@
       if (!response.ok) throw new Error(value.error || '请求失败');
       return value;
     };
-    const total = () => filter.value==='approved' ? data.counts.train+data.counts.val : data.counts[filter.value];
+
+    const total = (state = filter.value) => state === 'approved'
+      ? data.counts.train + data.counts.val : data.counts[state];
+
     function controls() {
-      get('prev').disabled = busy || at<=0;
-      get('next').disabled = busy || at+1>=total();
-      get('page').textContent = (item ? at+1 : 0)+' / '+total();
-      get('record').disabled = busy;
+      const locked = busy || !connected || !item || !!prediction;
+      filter.disabled = busy || !connected;
+      get('prev').disabled = busy || !connected || at <= 0;
+      get('next').disabled = busy || !connected || at+1 >= total();
+      label('page', (item ? at+1 : 0)+' / '+(data ? total() : '—'));
       get('tryModel').hidden = !item;
-      get('tryModel').disabled = busy;
-      get('split').disabled = busy || data.active;
-      filter.disabled = busy;
-      get('accept').disabled = busy || !boxes.length;
-      get('background').disabled = busy || !!boxes.length;
-      get('undo').disabled = busy || !undo.length;
-      get('clear').disabled = busy || !boxes.length;
-      get('exclude').disabled = busy || filter.value==='excluded';
+      get('tryModel').disabled = busy || !connected;
+      get('actions').hidden = get('editButtons').hidden = !item || !!prediction;
+      get('accept').disabled = locked || !boxes.length;
+      get('background').disabled = locked || !!boxes.length;
+      get('undo').disabled = locked || !undo.length;
+      get('clear').disabled = locked || !boxes.length;
+      get('exclude').disabled = locked || filter.value === 'excluded';
+      get('record').disabled = recordingRequest || !connected || (busy && !data.active);
+      for (const input of splits) input.disabled = !connected || recordingRequest || data.active;
+      get('queue').disabled = busy || !connected;
     }
     function renderStatus() {
-      const c = data.counts;
-      get('record').textContent = data.active ? '停止采集' : '开始采集';
-      get('record').classList.toggle('stop', data.active);
-      if (data.active) get('split').value = data.split;
-      get('progress').textContent = data.error || (data.active
-        ? '采集中 · 本轮 '+data.saved+' 张 · 剩余 '+data.remaining+' 秒 · 定格或关页后仍继续'
-        : (data.saved ? '上轮保存 '+data.saved+' 张 · ' : '')+'每轮最多 3 分钟或 240 张，自动去重并预标框');
-      get('count').textContent = '待复核 '+c.pending+'　训练 '+c.train+'　验证 '+c.val+'　纸团框 '+c.boxes;
-      const ready = c.train>0 && c.val>0;
-      const link = get('download');
-      if (ready) link.href = '/dataset/yolo.zip'; else link.removeAttribute('href');
-      link.setAttribute('aria-disabled',String(!ready));
-      get('exportInfo').textContent = ready ? '已确认 '+(c.train+c.val)+' 张，含空背景 '+c.backgrounds+' 张 · 0 Paper' : '确认训练和验证样本后可下载';
       controls();
+      if (reviewing) {
+        if (!connected) connection('正在重连','pending');
+        else connection(data.active ? '采集中' : '服务在线','healthy');
+      }
+      get('progress').classList.toggle('alert', !connected || !!data.error);
+      if (!connected) {
+        label('progress','采集服务暂时断开，正在重连…');
+        return;
+      }
+      const {active, saved, remaining, counts:c} = data;
+      label('recordLabel',active ? '停止采集' : '开始采集');
+      icon('record',active ? 'stop' : 'record');
+      get('record').classList.toggle('stop',active);
+      if (active) for (const input of splits) input.checked = input.value === data.split;
+      get('meter').hidden = !active;
+      get('meter').value = Math.max(180-remaining,180*saved/240);
+      label('progress',data.error || (active
+        ? '已存 '+saved+' 张 · 剩余 '+remaining+' 秒 · 关页后继续采集'
+        : (saved ? '上轮 '+saved+' 张' : '自动去重与预标注')+' · 每轮最多 3 分钟或 240 张'));
+      label('pending',c.pending);
+      get('pending').hidden = !c.pending;
+      label('count', c.pending ? '待复核 '+c.pending : '已确认 '+total('approved')+' 张');
+      label('trainCount',c.train);
+      label('valCount',c.val);
+      label('boxCount',c.boxes);
+      const link = get('download'), ready = c.train > 0 && c.val > 0;
+      if (ready) link.href = '/dataset/yolo.zip';
+      else link.removeAttribute('href');
+      link.setAttribute('aria-disabled',String(!ready));
+      label('exportInfo', ready ? '已确认 '+total('approved')+' 张，含空背景 '+c.backgrounds+' 张' : '确认训练和验证样本后可下载');
     }
+
     function paint(draft) {
       if (!item) return;
       const scale = canvas.width/item.width;
@@ -261,7 +753,8 @@
       ctx.drawImage(photo,0,0);
       canvas.classList.toggle('readonly', !!prediction);
       canvas.setAttribute('aria-label', prediction ? '原图试识别，蓝框为模型预测' : '原图标签编辑，拖动新增纸团框，点框删除');
-      get('actions').hidden = get('editNote').hidden = !!prediction;
+      get('editNote').hidden = !!prediction;
+      label('toolTitle', prediction ? '模型试识别' : '标注工具');
       get('trialNote').hidden = !prediction;
       get('tryModel').textContent = prediction ? '查看标注' : '试识别这张';
       const title = '#'+item.id+' · '+(item.split==='train'?'训练':'验证')+' · ';
@@ -275,7 +768,8 @@
           ctx.font = 'bold 9px sans-serif'; ctx.fillStyle = '#b5f3ff';
           ctx.fillText(Math.round(confidence*100)+'%',left+2,top+9);
         }
-        get('sampleInfo').textContent = title+'模型检出 '+prediction.detections.length+' 个 · '+prediction.model.sha256.slice(0,8);
+        label('sampleInfo', title+'模型检出 '+prediction.detections.length+' 个 · '+prediction.model.sha256.slice(0,8));
+        controls();
         return;
       }
       const color = item.state==='approved' && !undo.length ? '#95ff53' : '#ffba37';
@@ -284,102 +778,175 @@
         ctx.lineWidth = 1; ctx.strokeStyle = color; ctx.strokeRect(x,y,r-x,b-y);
       }
       const src = {motion:'运动',yolo:'YOLO',white:'白色候选',scan:'场景',review:'人工复核'};
-      const label = item.source.split('+').map(k=>src[k]||k).join(' · ');
-      get('sampleInfo').textContent = title+boxes.length+' 个框 · '+(undo.length?'未保存':item.state==='approved'?'已确认':label);
+      const sourceText = item.source.split('+').map(k=>src[k]||k).join(' · ');
+      label('sampleInfo', title+boxes.length+' 个框 · '+(undo.length?'未保存':item.state==='approved'?'已确认':sourceText));
       controls();
     }
-    async function loadItem(trial = !!prediction) {
-      at = Math.max(0,Math.min(at,total()-1));
-      const result = await api('item?state='+filter.value+'&at='+at);
+
+    // Commit a navigation only once the new photo and optional prediction are ready.
+    async function loadItem(state, index, trial = false) {
+      const position = Math.max(0,Math.min(index,total(state)-1));
+      const {item:next} = await api('item?state='+state+'&at='+position);
       const img = new Image();
-      if (result.item) {
-        img.src = '/dataset/'+result.item.id+'.jpg';
+      if (next) {
+        img.src = '/dataset/'+next.id+'.jpg';
         await img.decode();
       }
-      const next = trial && result.item ? await api(result.item.id+'/predict', {}) : null;
-      item = result.item; photo = img; boxes = item ? item.boxes.slice() : []; undo = []; anchor = null;
-      prediction = next;
-      get('trialNote').hidden = true; get('editNote').hidden = false;
+      const result = next && trial ? await api(next.id+'/predict',{}) : null;
+      if (result) showModel(result.model);
+      at = position;
+      filter.value = state;
+      filter.dataset.last = state;
+      item = next;
+      photo = img;
+      boxes = item ? item.boxes.slice() : [];
+      undo = [];
+      anchor = null;
+      prediction = result;
+      get('trialNote').hidden = true;
+      get('editNote').hidden = false;
+      label('editNote',item ? '在纸团上拖动画框，点框删除。每个纸团标一个框。' : '切换上方样本分组，或开始新一轮采集。');
+      label('toolTitle','标注工具');
       get('empty').hidden = !!item;
-      get('empty').textContent = filter.value==='pending' ? '暂时没有待复核的照片' : '当前分组暂无照片';
-      canvas.hidden = get('actions').hidden = !item;
-      get('sampleInfo').textContent = '';
+      label('empty', state === 'pending' ? '暂时没有待复核的照片' : '当前分组暂无照片');
+      canvas.hidden = !item;
+      label('sampleInfo','');
       if (item) {
-        canvas.width = item.width*3; canvas.height = item.height*3;
+        const zoom = Math.max(1,Math.ceil(960/item.width));
+        canvas.width = item.width*zoom;
+        canvas.height = item.height*zoom;
         paint();
       }
+      started = true;
     }
     async function work(fn) {
-      if (busy) return;
+      if (busy || !connected) return;
       busy = true;
-      if (data) controls();
+      controls();
       try {
-        get('errors').textContent = '';
         await fn();
       } catch (err) {
-        get('errors').textContent = '操作未完成，'+err.message;
+        notify('操作未完成，'+err.message);
+        if (!item) label('empty','样本加载失败，等待重试');
       } finally {
         busy = false;
-        if (data) renderStatus();
+        controls();
       }
+    }
+    function showSamples() {
+      if (!reviewing || !connected || document.hidden || busy) return;
+      if (!started) {
+        const approved = total('approved') && (trialRequested || !data.counts.pending);
+        const trial = !!approved && trialRequested;
+        work(() => loadItem(approved ? 'approved' : 'pending',trial ? trialPage-1 : 0,trial));
+      } else if (!item && total()) work(() => loadItem(filter.value,at));
+    }
+    function queuePoll() {
+      clearTimeout(dataTimer);
+      if (!document.hidden) dataTimer = setTimeout(poll, !connected || data.active ? 1500 : 4000);
     }
     async function poll() {
-      if (!busy) {
-        try {
-          const current = await api('status');
-          if (!busy) {
-            data = current;
-            if (!started) {
-              const trial = Number.isSafeInteger(trialPage) && trialPage>0 && data.counts.train+data.counts.val>0;
-              if ((!data.counts.pending || trial) && data.counts.train+data.counts.val) filter.value='approved';
-              if (trial) at = trialPage-1;
-              started = true;
-              await work(() => loadItem(trial));
-            } else if (!item && total()) await work(loadItem);
-            else renderStatus();
-          }
-        } catch {
-          get('progress').textContent='采集服务暂时断开，正在重连…';
-          get('record').disabled = true;
-        }
+      if (document.hidden || recordingRequest) return;
+      const current = ++dataRevision;
+      try {
+        const result = await api('status');
+        if (current !== dataRevision) return;
+        data = result;
+        connected = true;
+      } catch {
+        if (current !== dataRevision) return;
+        connected = false;
+        if (!data) label('empty','等待采集服务恢复');
       }
-      setTimeout(poll, 1500);
+      renderStatus();
+      showSamples();
+      queuePoll();
     }
-    get('record').onclick = () => work(async () => {
+    get('record').onclick = async () => {
       const start = !data.active;
-      data = await api(start?'start':'stop',{split:get('split').value});
-      if (start && !undo.length) { filter.value='pending'; at=0; await loadItem(false); }
+      const split = document.querySelector('input[name=split]:checked').value;
+      recordingRequest = true;
+      dataRevision++;
+      controls();
+      try {
+        data = await api(start ? 'start' : 'stop',{split});
+        renderStatus();
+        if (start && reviewing && !busy && !undo.length) await work(() => loadItem('pending',0));
+      } catch (err) {
+        notify('操作未完成，'+err.message);
+      } finally {
+        recordingRequest = false;
+        renderStatus();
+        queuePoll();
+      }
+    };
+    function mayLeave() {
+      if (!undo.length) return true;
+      const dialog = get('discard');
+      dialog.returnValue = 'stay';
+      return new Promise(resolve => {
+        dialog.onclose = () => resolve(dialog.returnValue === 'leave');
+        dialog.showModal();
+      });
+    }
+    const navigate = (state, position, trial) => work(async () => {
+      if (await mayLeave()) await loadItem(state,position,trial);
     });
+    filter.onchange = () => {
+      const state = filter.value;
+      filter.value = filter.dataset.last || 'pending';
+      navigate(state,0,false);
+    };
+    for (const [id,delta] of [['prev',-1],['next',1]]) {
+      get(id).onclick = () => navigate(filter.value,at+delta,!!prediction);
+    }
     get('tryModel').onclick = () => work(async () => {
       anchor = null;
       prediction = prediction ? null : await api(item.id+'/predict', {});
+      if (prediction) showModel(prediction.model);
       paint();
     });
-    filter.onchange = () => work(async () => { at=0; await loadItem(false); });
-    for (const [id,d] of [['prev',-1],['next',1]]) get(id).onclick = () => work(async () => { at+=d; await loadItem(); });
     for (const action of ['accept','background','exclude']) get(action).onclick = () => work(async () => {
-      data = await api(item.id+'/review',{action,version:item.version,boxes});
-      if (item.state==='approved' && action!=='exclude') at++;
-      await loadItem();
+      if (action === 'exclude' && !(await mayLeave())) return;
+      const result = await api(item.id+'/review',{action,version:item.version,boxes});
+      dataRevision++;
+      data = result;
+      connected = true;
+      if (item.state === 'approved' && action !== 'exclude') at++;
+      item = null;
+      undo = [];
+      canvas.hidden = true;
+      get('empty').hidden = false;
+      label('empty','正在读取样本…');
+      label('sampleInfo','');
+      renderStatus();
+      queuePoll();
+      await loadItem(filter.value,at);
     });
-    function point(e) {
+
+    // The canvas is fitted without cropping. Blank margins are outside the photo.
+    function point(e, clamp = true) {
       const r = canvas.getBoundingClientRect();
-      return [Math.round(item.width*Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))),
-              Math.round(item.height*Math.max(0,Math.min(1,(e.clientY-r.top)/r.height)))];
+      const scale = Math.min(r.width/item.width, r.height/item.height);
+      const x = (e.clientX-r.left-r.width/2)/scale+item.width/2;
+      const y = (e.clientY-r.top-r.height/2)/scale+item.height/2;
+      if (!clamp && (x<0 || x>item.width || y<0 || y>item.height)) return null;
+      return [Math.round(Math.max(0,Math.min(item.width,x))), Math.round(Math.max(0,Math.min(item.height,y)))];
     }
     const rect = ([x,y],[u,v]) => [Math.min(x,u),Math.min(y,v),Math.max(x,u),Math.max(y,v)];
     canvas.onpointerdown = e => {
-      if (busy || prediction || !item || !e.isPrimary || e.button!==0) return;
-      anchor = point(e); canvas.setPointerCapture(e.pointerId);
+      if (busy || !connected || prediction || !item || !e.isPrimary || e.button!==0) return;
+      anchor = point(e,false);
+      if (anchor) canvas.setPointerCapture(e.pointerId);
     };
     canvas.onpointermove = e => { if (anchor && e.isPrimary) paint(rect(anchor,point(e))); };
-    canvas.onpointercancel = () => { anchor=null; paint(); };
+    canvas.onpointercancel = () => { anchor = null; paint(); };
     canvas.onpointerup = e => {
       if (!anchor || !e.isPrimary) return;
       const [x,y,r,b] = rect(anchor,point(e)); anchor = null;
       if (r-x>=2 && b-y>=2) {
         undo.push(boxes.slice()); boxes.push([x,y,r,b]);
-      } else {
+      } else if (r-x<2 && b-y<2) {
         const index = boxes.findIndex(([l,t,u,v])=>x>=l && x<=u && y>=t && y<=v);
         if (index!==-1) { undo.push(boxes.slice()); boxes.splice(index,1); }
       }
@@ -387,6 +954,68 @@
     };
     get('undo').onclick = () => { boxes=undo.pop(); paint(); };
     get('clear').onclick = () => { undo.push(boxes); boxes=[]; paint(); };
+
+
+    function selectView(review, selectQueue = false) {
+      reviewing = review;
+      get('workspace').classList.toggle('reviewing',review);
+      get('liveTab').setAttribute('aria-pressed',String(!review));
+      get('reviewTab').setAttribute('aria-pressed',String(review));
+      for (const id of ['viewer','readout','performance','shortcuts']) get(id).hidden = review;
+      for (const id of ['collection','dataset','reviewTools','reviewKeys']) get(id).hidden = !review;
+      syncStream();
+      if (!review) return;
+      if (data) renderStatus();
+      else connection('连接中','pending');
+      if (selectQueue && data) {
+        const state = data.counts.pending || !total('approved') ? 'pending' : 'approved';
+        if (filter.value !== state || !started) navigate(state,0,false);
+      } else showSamples();
+    }
+    get('liveTab').onclick = () => { if (reviewing) selectView(false); };
+    get('reviewTab').onclick = () => { if (!reviewing) selectView(true); };
+    get('queue').onclick = () => selectView(true,true);
+
+    document.addEventListener('keydown', e => {
+      if (e.repeat || e.altKey || get('discard').open || e.target.matches('input,select,textarea,[contenteditable]')) return;
+      let id;
+      if (e.ctrlKey || e.metaKey) {
+        if (reviewing && !e.shiftKey && e.code === 'KeyZ') id = 'undo';
+      } else if (reviewing) {
+        if (e.key === 'ArrowLeft') id = 'prev';
+        if (e.key === 'ArrowRight') id = 'next';
+      } else {
+        if (e.code === 'KeyF' || (e.key === 'Escape' && viewer.classList.contains('expanded'))) id = 'full';
+        if (e.code === 'Space' && !e.target.closest('button,a')) id = 'toggle';
+      }
+      if (id && !get(id).disabled) {
+        e.preventDefault();
+        get(id).click();
+      }
+    });
+    window.addEventListener('beforeunload',e => {
+      if (undo.length) { e.preventDefault(); e.returnValue = true; }
+    });
+
+    function suspend() {
+      stopStream();
+      dataRevision++;
+      clearTimeout(dataTimer);
+    }
+    function resume() {
+      if (document.hidden) return;
+      syncStream();
+      poll();
+    }
+    document.addEventListener('visibilitychange', () => document.hidden ? suspend() : resume());
+    window.addEventListener('pagehide',suspend);
+    window.addEventListener('pageshow',e => { if (e.persisted) resume(); });
+    selectView(reviewing);
+    if (reviewing && !document.hidden) {
+      fetch('/status',{cache:'no-store',signal:AbortSignal.timeout(2200)})
+        .then(response => response.json()).then(s => showModel(s.model))
+        .catch(() => { if (!get('version').title) label('engine','模型信息暂不可用'); });
+    }
     poll();
   </script>
 </body>
