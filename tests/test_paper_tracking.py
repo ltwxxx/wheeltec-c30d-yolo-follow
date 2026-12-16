@@ -170,6 +170,43 @@ def test_yolo_at_landing_prefers_flight_history_over_one_frame_reflection():
     assert confirmed.identifier == flight.identifier and confirmed.source == 'yolo'
 
 
+@pytest.mark.parametrize('xs,half_size', [
+    ([100, 100, 121], 6),   # Jump from a stationary bright spot.
+    ([100, 121, 121], 6),   # Same jump followed by a stationary frame.
+    ([100, 104, 108], 6),   # Slow motion at 640 x 480.
+    ([100, 110, 120], 3),   # Small reflection.
+])
+def test_unconfirmed_glints_stay_hidden_until_a_detector_hit(xs, half_size):
+    tracker = PaperTracker()
+    for i, x in enumerate(xs):
+        patch = [x - half_size, 60 - half_size, x + half_size, 60 + half_size]
+        assert not tracker.update([], (640, 480), 1 + i / 30, [patch])
+    target, = tracker.update([box(xs[-1])], (640, 480), 1 + 3 / 30)
+    assert target.source == 'yolo' and target.identifier == 1
+
+
+@pytest.mark.parametrize('size,fps,step', [((320, 240), 60, 4), ((640, 480), 30, 9)])
+def test_two_consistent_motion_steps_can_still_show_a_flying_candidate(size, fps, step):
+    tracker = PaperTracker()
+    for frame in range(3):
+        x = 80 + frame * step
+        visible = tracker.update([], size, 2 + frame / fps, [box(x)['xyxy']])
+        if frame < 2:
+            assert visible == []
+    target, = visible
+    assert target.source == 'motion' and not target.recognized
+    landed, = tracker.update([box(x)], size, 2 + 3 / fps)
+    assert landed.identifier == target.identifier and landed.recognized
+
+
+def test_confirmed_ball_keeps_motion_support_when_slowing_down():
+    tracker = PaperTracker()
+    first, = tracker.update([box(100)], (640, 480), 1)
+    tracker.update([], (640, 480), 1 + 1 / 30, [box(107)['xyxy']])
+    current, = tracker.update([], (640, 480), 1 + 2 / 30, [box(108)['xyxy']])
+    assert current.identifier == first.identifier and current.source == 'motion'
+
+
 def test_zoom_recovers_small_objects_in_camera_coordinates_and_keeps_surveying():
     class Detector:
         def __init__(self):

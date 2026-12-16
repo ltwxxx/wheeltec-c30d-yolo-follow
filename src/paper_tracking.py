@@ -115,6 +115,28 @@ class PaperTrack:
         span = math.dist(recent[0], recent[-1])
         return span >= 7 and span >= .78 * travel
 
+    def visible(self, size):
+        if self.source == 'yolo':
+            return True
+        if not self.moving():
+            return False
+        if self.recognized:
+            return True
+
+        # Reject tiny highlights and isolated jumps between stationary patches.
+        # Keep their observations for association if YOLO confirms a ball later.
+        x1, y1, x2, y2 = self.box
+        if min(x2 - x1, y2 - y1) < .015 * min(size):
+            return False
+        min_speed = .2 * math.hypot(*size)
+        for i in (-2, -1):
+            previous, x, y = self.points[i - 1]
+            current, u, v = self.points[i]
+            dt = current - previous
+            if dt > .075 or math.hypot(u - x, v - y) < max(1.5, min_speed * dt):
+                return False
+        return True
+
 
 class PaperTracker:
     def __init__(self):
@@ -172,4 +194,4 @@ class PaperTracker:
                 self.tracks[self.next_id] = track
                 self.next_id += 1
         return [track for track in self.tracks.values()
-                if track.at == at and (track.source == 'yolo' or track.moving())]
+                if track.at == at and track.visible(size)]
