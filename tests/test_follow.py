@@ -388,7 +388,7 @@ def test_teleop_stream_legacy_bridge_skips_backlog_and_preserves_capture_timesta
         assert [fid for fid, _ in viewer.teleop.frames] == [first['observation_id'], 'newest', 'back']
 
 
-@pytest.mark.parametrize('query', ['', '?fps=60', '?fps=6000'])
+@pytest.mark.parametrize('query', ['', '?fps=30', '?fps=60', '?fps=6000'])
 def test_teleop_preview_is_independent_of_slow_fusion_and_needs_display_ack(viewer, monkeypatch, query):
     import teleop
 
@@ -407,7 +407,7 @@ def test_teleop_preview_is_independent_of_slow_fusion_and_needs_display_ack(view
 
         def request(self, method, path, headers):
             assert (method, path) == ('GET', '/teleop-frame')
-            assert headers.get('X-Preview-Detail') == ('native' if query == '?fps=60' else None)
+            assert headers.get('X-Preview-Detail') == ('native' if query in ('?fps=30', '?fps=60') else None)
             requests.append(headers['X-After-Frame'])
 
         def getresponse(self):
@@ -444,8 +444,8 @@ def test_teleop_preview_is_independent_of_slow_fusion_and_needs_display_ack(view
     assert requests == ['0', str(stamp), str(stamp), str(stamp), str(stamp + 1)]
     # The bridge takes 10 ms. At full rate, the first image was already 2 ms
     # old at request time. A 204, duplicate or stale frame can retry immediately.
-    if query == '?fps=60':
-        assert sleeps == pytest.approx([1/60 + .0005 - .002 - .010, 0., 0., 0.])
+    if query in ('?fps=30', '?fps=60'):
+        assert sleeps == pytest.approx([1/30 + .0005 - .002 - .010, 0., 0., 0.])
     else:
         assert sleeps == pytest.approx([.04] * 4)
 
@@ -460,8 +460,8 @@ def test_teleop_fullscreen_is_per_stream_and_does_not_change_detection(viewer, m
     monkeypatch.setattr(viewer, 'teleop_video_frames', frames)
     client = viewer.app.test_client()
     page = client.get('/teleop').get_data(as_text=True)
-    assert 'id="fullscreen"' in page and '/teleop/frames?fps=60' in page
-    with client.get('/teleop/frames?fps=60', buffered=False) as full:
+    assert 'id="fullscreen"' in page and '/teleop/frames?fps=30' in page
+    with client.get('/teleop/frames?fps=30', buffered=False) as full:
         full_events = iter(full.response)
         assert next(full_events).startswith(b'retry:') and next(full_events).startswith(b'data:')
         with client.get('/teleop/frames', buffered=False) as normal:

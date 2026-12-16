@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+import xml.etree.ElementTree as ET
 
 from runtime_paths import RESOURCE_ROOT, TEMPLATES_DIR, config_path
 
@@ -58,6 +59,14 @@ def test_release_checksums_and_standalone_runtime(tmp_path):
     assert (runtime / 'lab_mjcf.py').is_file()
     assert (runtime / 'templates/lab_mapper.html').is_file()
     assert (runtime / 'follow_bridges/lab_geometry.py').is_file()
+    camera_profile = 'wheeltec-camera-fastdds.xml'
+    profile = ET.parse(runtime / camera_profile)
+    assert int(profile.findtext('.//{*}segment_size')) >= 640 * 480 * 3
+    boot = (runtime / 'ops/robot-follow-boot.sh').read_text(encoding='utf-8')
+    assert f'FASTRTPS_DEFAULT_PROFILES_FILE=/tmp/{camera_profile}' in boot
+    assert 'color_width:=640 color_height:=480 color_fps:=30' in boot
+    assert 'depth_width:=640 depth_height:=480 depth_fps:=30' in boot
+    assert camera_profile in (runtime / 'ops/deploy-on-robot.sh').read_text(encoding='utf-8')
     for line in (runtime / 'SHA256SUMS').read_text().splitlines():
         digest, name = line.split('  ', 1)
         assert hashlib.sha256((runtime / name).read_bytes()).hexdigest() == digest
@@ -95,7 +104,8 @@ assert lab.status_code == 200
 assert 'MuJoCo MJCF' in lab.get_data(as_text=True)
 assert b'id="object-detect"' in response.data
 assert b'href="/teleop"' in response.data
-assert b'data-key="KeyW"' in app.test_client().get('/teleop').data
+teleop = app.test_client().get('/teleop').data
+assert b'data-key="KeyW"' in teleop and b'/teleop/frames?fps=30' in teleop
 assert b'http://127.0.0.1:8770/' in response.data and b'/camera/color.mjpg' in response.data
 assert not (model / 'paper-gpu-512x384.onnx').exists()
 print('standalone runtime resources loaded')

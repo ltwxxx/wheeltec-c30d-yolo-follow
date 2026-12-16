@@ -24,6 +24,7 @@ RELEASE_FILES.update({
     'config/follow_settings.json': 'follow_settings.json',
     'config/calibration.json': 'calibration.json',
     'config/botsort_reid.yaml': 'botsort_reid.yaml',
+    'config/wheeltec-camera-fastdds.xml': 'wheeltec-camera-fastdds.xml',
     'web/templates/follow.html': 'templates/follow.html',
     'web/templates/room.html': 'templates/room.html',
     'web/templates/lab_mapper.html': 'templates/lab_mapper.html',
@@ -44,7 +45,7 @@ def build_release(output_dir=None):
     contents = {}
     for source, target in RELEASE_FILES.items():
         data = (ROOT / source).read_bytes()
-        if source.endswith(('.py', '.sh', '.service', '.json', '.yaml', '.html')):
+        if source.endswith(('.py', '.sh', '.service', '.json', '.yaml', '.html', '.xml')):
             data = data.replace(b'\r\n', b'\n')
         contents[target] = data
     checksums = [f'{hashlib.sha256(data).hexdigest()}  {name}' for name, data in contents.items()]

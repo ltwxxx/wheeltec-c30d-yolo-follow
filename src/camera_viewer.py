@@ -994,8 +994,8 @@ def teleop_video_frames(period):
 def teleop_frames():
     if not EDGE_MODEL:
         return '', 404
-    # Only the requesting fullscreen client switches to the color camera cadence.
-    period = None if request.args.get('fps') == '60' else EDGE_CAPTURE_PERIOD_S
+    # Old open tabs used fps=60 for native video. Both requests follow the actual camera.
+    period = None if request.args.get('fps') in ('30', '60') else EDGE_CAPTURE_PERIOD_S
 
     def events():
         yield b'retry: 150\n\n'

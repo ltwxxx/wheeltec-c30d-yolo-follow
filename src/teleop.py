@@ -8,7 +8,7 @@ import time
 
 INPUT_TIMEOUT = .22
 VIDEO_TIMEOUT = .35
-COLOR_PERIOD_S = 1 / 60
+COLOR_PERIOD_S = 1 / 30
 PREVIEW_RETRY_S = .004
 
 
@@ -17,7 +17,7 @@ def finite(value):
 
 
 def preview_frames(connection, period):
-    """Read the latest image. A None period follows the native 60 Hz color camera."""
+    """Read the latest image. A None period follows the camera's native cadence."""
     stamp = 0
     while True:
         started = time.monotonic()

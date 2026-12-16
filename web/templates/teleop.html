@@ -46,7 +46,7 @@
     .full-view .camera:has([data-live="true"]) h2::before{background:var(--lime);box-shadow:0 0 10px #c6f38380}
     .full-view .heading .row{gap:18px}
     #sourceSize{display:none}
-    @media(min-width:560px){.full-view #sourceSize{display:inline;color:#e0e9e4;font-size:13px;font-weight:400}}
+    @media(min-width:680px){.full-view #sourceSize{display:inline;color:#e0e9e4;font-size:13px;font-weight:400}}
     .full-view #videoInfo{color:#fff;font-size:15px}
     .full-view .view-button,.full-view .key:not(.held),.full-view #arm:disabled{color:#fff;background:#0e1c1be0;border-color:#ffffff50;box-shadow:none}
     .full-view .view-button{min-height:40px;padding-inline:14px}
@@ -81,7 +81,7 @@
     <div class="layout" id="driveView">
       <section class="panel camera"><div class="heading"><h2>车头相机<span class="mono" id="sourceSize"></span></h2>
         <div class="row"><span class="small mono" id="videoInfo" title="显示帧率与当前画面从采集至今的估算时间">— FPS</span>
-          <button class="view-button" id="fullscreen" type="button" aria-pressed="false" aria-keyshortcuts="F" title="全屏高帧率预览（F）">
+          <button class="view-button" id="fullscreen" type="button" aria-pressed="false" aria-keyshortcuts="F" title="全屏预览 · 30 FPS（F）">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path class="expand" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><path class="shrink" d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/></svg>
             <span id="viewLabel">全屏</span>
           </button>
@@ -193,11 +193,9 @@
           Uint8Array.from(atob(packet.jpeg), c=>c.charCodeAt(0));
         frame = await createImageBitmap(new Blob([bytes], {type:'image/jpeg'}));
         if (source!==stream || !usable(packet)) return;
-        // Scale once for the fullscreen viewport. Keep the source size separate from
-        // the display buffer and bound the work on high-DPI screens.
-        const scale=fullView ? Math.min(4,Math.max(1,devicePixelRatio *
-          Math.min(innerWidth/frame.width,innerHeight/frame.height))) : 1;
-        const width=Math.round(frame.width*scale), height=Math.round(frame.height*scale);
+        // Render the VGA source at 2x without cropping or fabricating intermediate frames.
+        const scale=fullView && frame.width===640 && frame.height===480 ? 2 : 1;
+        const width=frame.width*scale, height=frame.height*scale;
         if (camera.width!==width || camera.height!==height) {
           camera.width=width;camera.height=height;
           cameraCtx.imageSmoothingQuality='high';
@@ -208,10 +206,9 @@
         shownAt = packet.captured_at*1000 + clockOffset;
         if (lease && (keyboard.size || pointers.size)) sendKeys();
         const size=frame.width+' × '+frame.height;
-        if (el('resolution').textContent!==size) {
-          el('resolution').textContent=size;
-          el('sourceSize').textContent='原生 '+size;
-        }
+        if (el('resolution').textContent!==size) el('resolution').textContent=size;
+        const label='原生 '+size+(scale===2 ? ' · 放大至 1280 × 960' : '');
+        if (el('sourceSize').textContent!==label) el('sourceSize').textContent=label;
         const now = performance.now();
         videoCount++;
         if (now-fpsStart>=1000) {
@@ -240,7 +237,7 @@
       closeVideo(changeRate);
       streamStarted = fpsStart = now;
       videoCount = 0; fps = '—';
-      const source = stream = new EventSource(fullView ? '/teleop/frames?fps=60' : '/teleop/frames');
+      const source = stream = new EventSource(fullView ? '/teleop/frames?fps=30' : '/teleop/frames');
       source.onmessage = event => {
         if (stream!==source || document.hidden) return;
         const packet = JSON.parse(event.data);
@@ -256,7 +253,7 @@
       driveView.classList.toggle('full-view',enabled);
       document.documentElement.classList.toggle('camera-open',enabled);
       fullscreen.setAttribute('aria-pressed',String(enabled));
-      fullscreen.title=enabled ? '退出全屏（F）' : '全屏高帧率预览（F）';
+      fullscreen.title=enabled ? '退出全屏（F）' : '全屏预览 · 30 FPS（F）';
       el('viewLabel').textContent=enabled ? '退出全屏' : '全屏';
       ensureVideo(true);
       render();

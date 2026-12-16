@@ -32,7 +32,7 @@ sudo tar -C /usr/local/share -cf "$backup/assets.tar" wheeltec-follow
 cp "$HOME/.config/systemd/user/wheeltec-follow-edge.service" "$backup/edge.service"
 sudo cp /usr/local/libexec/wheeltec-follow-boot "$backup/boot.sh"
 printf '%s\n' "$backup" > "$runtime/last-backup.txt"
-bridges=(follow_sensors.py follow_actuator.py follow_settings.py follow_settings.json runtime_paths.py battery_state.py lidar_geometry.py room_grid.py lab_mjcf.py room_navigation.py)
+bridges=(follow_sensors.py follow_actuator.py follow_settings.py follow_settings.json runtime_paths.py battery_state.py lidar_geometry.py room_grid.py lab_mjcf.py room_navigation.py wheeltec-camera-fastdds.xml)
 
 stop_ros_container() {
     # Restart producers and consumers together so ROS can discover them afresh.
