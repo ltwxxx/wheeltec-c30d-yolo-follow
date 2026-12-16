@@ -377,13 +377,13 @@ class Sensors(Node):
                     "depth_age_s": now - self.depths[-1][0] if self.depths else None,
                     "scan_age_s": now - self.scan[0] if self.scan else None}
 
-    def frame(self, *, requested_at=None, after_stamp=None, allow_color_only=False):
+    def frame(self, *, requested_at=None, after_stamp=None, allow_color_only=False, preview_only=False):
         with self.lock:
-            colors, depths = list(self.colors), list(self.depths)
+            colors, depths = list(self.colors), [] if preview_only else list(self.depths)
             info, scan = self.camera_info, self.scan
             navigation = self.navigation
         now = time.monotonic()
-        if allow_color_only:
+        if allow_color_only or preview_only:
             fresh_colors = [record for record in colors if now - record[0] <= 0.25]
             if not fresh_colors:
                 raise ValueError("彩色相机数据超时")
@@ -418,6 +418,11 @@ class Sensors(Node):
         color_ok, jpeg = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 50])
         if not color_ok:
             raise ValueError("图像压缩失败")
+        if preview_only:
+            # Drive video never waits for depth compression or laser projection.
+            reference = requested_at if requested_at is not None else time.monotonic()
+            return {"stamp": stamp, "request_age": max(0., reference - color_at),
+                    "color": base64.b64encode(jpeg).decode("ascii")}
         encoded_depth = None
         if depth is not None:
             depth_mm = np.ndarray((depth.height, depth.width),
@@ -455,13 +460,14 @@ def handler(sensors):
             if self.path == "/color.mjpg":
                 self.color_stream()
                 return
-            if self.path not in ("/frame", "/scan", "/mapping_cloud", "/health"):
+            if self.path not in ("/frame", "/teleop-frame", "/scan", "/mapping_cloud", "/health"):
                 self.send_error(404)
                 return
             try:
-                if self.path == "/frame":
+                if self.path in ("/frame", "/teleop-frame"):
                     data = sensors.frame(requested_at=requested_at,
                                          after_stamp=self.headers.get("X-After-Frame"),
+                                         preview_only=self.path == "/teleop-frame",
                                          allow_color_only=self.headers.get("X-Allow-Color-Only") == "1")
                 elif self.path == "/scan":
                     data = sensors.scan_status()

@@ -34,7 +34,7 @@
   <main class="wrap">
     <div class="title"><h1>遥控驾驶</h1><span class="pill" id="link">正在连接车端</span></div>
     <div class="layout">
-      <section class="panel camera"><div class="heading"><h2>车头相机</h2><span class="small mono" id="videoInfo">— FPS</span></div>
+      <section class="panel camera"><div class="heading"><h2>车头相机</h2><span class="small mono" id="videoInfo" title="显示帧率与当前画面从采集至今的估算时间">— FPS</span></div>
         <div class="media" id="media" data-live="false"><canvas id="camera" width="320" height="240" aria-label="实时车头画面"></canvas><span class="overlay" id="overlay">正在连接相机</span></div>
         <div class="foot"><span>前视 · 彩色</span><span class="mono" id="resolution">—</span></div>
       </section>
@@ -64,7 +64,9 @@
     const keys = [...document.querySelectorAll('[data-key]')];
     const codes = new Set(keys.map(key => key.dataset.key));
     const keyboard = new Set(), pointers = new Map();
-    let lease = null, serial = 0, armEpoch = 0, pendingArm = false, inflight = 0;
+    const videoTimeout = {{ video_timeout_ms }};
+    let lease = null, serial = 0, armEpoch = 0, pendingArm = false, renewals = 0;
+    let lastInputAt = -Infinity, lastInputFrame = null;
     let status = null, lastState = -Infinity, shownFrame = '', shownAt = -Infinity, notice = '';
     let mapMode = null, mapBusy = false;
     let trailId = '', points = [], pose = null, currentSegment = 0;
@@ -76,7 +78,7 @@
       if (!response.ok) throw Error(result.error || '车端未响应');
       return result;
     }
-    function freshVideo() { return performance.now()-shownAt < 350 && !document.hidden; }
+    function freshVideo() { return performance.now()-shownAt < videoTimeout && !document.hidden; }
     function held(code) { return keyboard.has(code) || [...pointers.values()].includes(code); }
     function render() {
       const online = performance.now()-lastState < 1400, live = freshVideo();
@@ -85,6 +87,7 @@
       el('media').dataset.live = live;
       el('overlay').hidden = live;
       el('overlay').textContent = shownFrame ? '画面暂停' : '等待车头画面';
+      el('videoInfo').textContent = live ? fps+' FPS · 约 '+Math.round(performance.now()-shownAt)+' ms' : '— FPS';
       el('arm').disabled = !online || !live || pendingArm || !!lease || status?.active || !!status?.unavailable;
       el('arm').textContent = lease ? '已接管遥控' : pendingArm ? '正在接管' : '接管遥控';
       el('reason').textContent = notice || status?.unavailable || (lease ? status?.reason : status?.active ? '其他页面正在驾驶' : status?.reason) || '等待车端状态';
@@ -101,28 +104,83 @@
     }
 
     const camera = el('camera'), cameraCtx = camera.getContext('2d',{alpha:false});
-    let videoCount = 0, fpsStart = performance.now();
-    async function readFrame() {
-      let delay = 18;
+    let videoCount = 0, fpsStart = performance.now(), fps = '—';
+    let stream = null, streamStarted = -Infinity, pendingFrame = null, decoding = false;
+    let videoBoot = '', clockOffset = -Infinity;
+    const clockSamples = [];
+
+    function syncVideoClock([boot, serverTime], requestedAt) {
+      if (boot !== videoBoot) {
+        videoBoot = boot;
+        clockSamples.length = 0;
+        shownAt = -Infinity;
+        pendingFrame = null;
+      }
+      // The state request left before the server sampled its monotonic clock.
+      // Keep the tightest recent lower bound on capture time, even after a slow reply.
+      clockSamples.push(requestedAt - serverTime*1000);
+      if (clockSamples.length > 8) clockSamples.shift();
+      clockOffset = Math.max(...clockSamples);
+    }
+    function usable(packet) {
+      const age = performance.now() - (packet.captured_at*1000 + clockOffset);
+      return !document.hidden && packet.boot===videoBoot && packet.id && packet.id!==shownFrame &&
+             age>=0 && age<videoTimeout;
+    }
+    async function drawFrame() {
+      if (decoding || !pendingFrame) return;
+      const packet = pendingFrame, source = stream;
+      pendingFrame = null;
+      if (!usable(packet)) return;
+      decoding = true;
+      let frame;
       try {
-        if (document.hidden) return;
-        const response = await fetch('/teleop/frame.jpg?after='+encodeURIComponent(shownFrame), {cache:'no-store',signal:AbortSignal.timeout(850)});
-        if (response.status === 204) return;
-        if (!response.ok) throw Error();
-        const id = response.headers.get('X-Frame-Id'), frame = await createImageBitmap(await response.blob());
-        try {
-          if (document.hidden || !id) return;
-          if (camera.width!==frame.width || camera.height!==frame.height) {camera.width=frame.width;camera.height=frame.height;}
-          cameraCtx.drawImage(frame,0,0);
-          shownFrame=id; shownAt=performance.now(); videoCount++;
-          el('resolution').textContent=frame.width+' × '+frame.height;
-          if (shownAt-fpsStart>=1000) {
-            el('videoInfo').textContent=Math.round(1000*videoCount/(shownAt-fpsStart))+' FPS';
-            videoCount=0;fpsStart=shownAt;
-          }
-        } finally {frame.close();}
-      } catch {delay=160;}
-      finally {setTimeout(readFrame, document.hidden ? 350 : delay);}
+        const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(packet.jpeg) :
+          Uint8Array.from(atob(packet.jpeg), c=>c.charCodeAt(0));
+        frame = await createImageBitmap(new Blob([bytes], {type:'image/jpeg'}));
+        if (source!==stream || !usable(packet)) return;
+        if (camera.width!==frame.width || camera.height!==frame.height) {camera.width=frame.width;camera.height=frame.height;}
+        cameraCtx.drawImage(frame,0,0);
+        // Only acknowledge the actual image on the canvas, never a queued frame.
+        shownFrame = packet.id;
+        shownAt = packet.captured_at*1000 + clockOffset;
+        if (lease && (keyboard.size || pointers.size)) sendKeys();
+        el('resolution').textContent=frame.width+' × '+frame.height;
+        const now = performance.now();
+        videoCount++;
+        if (now-fpsStart>=1000) {
+          fps=Math.round(1000*videoCount/(now-fpsStart));
+          videoCount=0;fpsStart=now;
+        }
+      } catch {
+        // A failed decode must not keep the video watchdog alive.
+      } finally {
+        frame?.close();
+        decoding = false;
+        if (pendingFrame) drawFrame();
+      }
+    }
+    function closeVideo() {
+      stream?.close();
+      stream = pendingFrame = null;
+      shownAt = -Infinity;
+    }
+    function ensureVideo() {
+      if (document.hidden) return;
+      const now = performance.now();
+      if (stream && (now-streamStarted < 800 ||
+          (stream.readyState!==EventSource.CLOSED && (freshVideo() || status?.unavailable)))) return;
+      closeVideo();
+      streamStarted = fpsStart = now;
+      videoCount = 0; fps = '—';
+      const source = stream = new EventSource('/teleop/frames');
+      source.onmessage = event => {
+        if (stream!==source || document.hidden) return;
+        const packet = JSON.parse(event.data);
+        if (!usable(packet)) return;
+        pendingFrame = packet;
+        drawFrame();
+      };
     }
 
     function drawTrail() {
@@ -155,9 +213,10 @@
     }
 
     async function readState() {
-      const previousLease=lease;
+      const previousLease=lease, requestedAt=performance.now();
       try {
         const s=await api('/teleop/state?track='+encodeURIComponent(trailId)+'&offset='+points.length);
+        syncVideoClock(s.start_status, requestedAt);
         status=s;lastState=performance.now();
         if (previousLease && previousLease===lease && !s.active) {drop(false);notice=s.reason;}
         const t=s.trail;
@@ -173,7 +232,7 @@
 
     function clearKeys(){keyboard.clear();pointers.clear();}
     function drop(sendEnd) {
-      const old=lease;lease=null;armEpoch++;pendingArm=false;clearKeys();
+      const old=lease;lease=null;armEpoch++;pendingArm=false;renewals=0;clearKeys();
       if(old && sendEnd){
         const body=JSON.stringify({token:old});
         const queued=navigator.sendBeacon('/teleop/end',new Blob([body],{type:'application/json'}));
@@ -182,13 +241,24 @@
       render();
     }
     async function sendKeys(transition=false) {
-      if(!lease || (!transition && inflight))return;
-      const mine=lease,seq=++serial;
+      // Acknowledge each newly drawn frame while moving. Renew between frames only as needed.
+      if(!lease || (!transition && renewals>=2))return;
       const forward=Number(held('KeyW'))-Number(held('KeyS')), turn=Number(held('KeyA'))-Number(held('KeyD'));
-      inflight++;
-      try {await api('/teleop/input',{token:mine,seq,forward,turn,frame:freshVideo()?shownFrame:null},650);}
+      const frame=freshVideo()?shownFrame:null, now=performance.now();
+      if (!transition && now-lastInputAt<95 && (!(forward || turn) || frame===lastInputFrame)) return;
+      const mine=lease,seq=++serial;
+      lastInputFrame=frame;lastInputAt=now;
+      // A start / key transition must not occupy the renewal slots for the next fresh view.
+      if (!transition) renewals++;
+      try {await api('/teleop/input',{token:mine,seq,forward,turn,frame},650);}
       catch(e){if(lease===mine && seq===serial){drop(true);notice=e.message;render();}}
-      finally{inflight--;}
+      finally {
+        if (lease===mine) {
+          if (!transition) renewals--;
+          // If both slots were busy, send only the newest view. Transitions bypass the limit.
+          if (lastInputFrame!==shownFrame && (keyboard.size || pointers.size)) sendKeys();
+        }
+      }
     }
     el('arm').onclick=async()=>{
       if(pendingArm || lease || !freshVideo())return;
@@ -198,7 +268,8 @@
         if(epoch!==armEpoch)return;
         const r=await api('/teleop/start',{start_status:s.start_status});
         if(epoch!==armEpoch || document.hidden || !document.hasFocus()){await api('/teleop/end',{token:r.token});return;}
-        lease=r.token;serial=0;sendKeys(true);
+        // The server arms at zero. Avoid a redundant POST racing the first key-down.
+        lease=r.token;serial=0;lastInputAt=performance.now();lastInputFrame=null;
       }catch(e){if(epoch===armEpoch)notice=e.message;}
       finally{if(epoch===armEpoch)pendingArm=false;render();}
     };
@@ -252,8 +323,12 @@
       key.oncontextmenu = e => e.preventDefault();
     }
     for (const event of ['blur','pagehide','offline']) window.addEventListener(event, () => drop(true));
-    document.addEventListener('visibilitychange', () => { if (document.hidden) drop(true); });
-    setInterval(() => { if (lease) sendKeys(); render(); }, 75);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { closeVideo(); drop(true); }
+      else ensureVideo();
+    });
+    setInterval(() => { if (lease) sendKeys(); }, 50);
+    setInterval(() => { ensureVideo(); render(); }, 100);
     async function readMapMode() {
       try { mapMode = (await api('/room/state')).mode; }
       catch { mapMode = null; }
@@ -288,7 +363,7 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
     new ResizeObserver(drawTrail).observe(el('trail'));
-    readFrame();
+    ensureVideo();
     readState();
     readMapMode();
     setInterval(readMapMode, 3500);

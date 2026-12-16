@@ -102,6 +102,42 @@ def test_fast_color_stream_counts_unique_stamps_and_uses_native_padded_rows(sens
     assert node.next_color_jpeg(None) == (1, 200, bytes(range(6)) + bytes(range(8, 14)))
 
 
+def test_teleop_preview_uses_fresh_rgb_without_depth_or_lidar_work(sensors, monkeypatch):
+    node = sensors.Sensors()
+    header = Header()
+    header.stamp.nanosec = 321
+    image = types.SimpleNamespace(header=header, height=2, width=2, step=6,
+                                  encoding='rgb8', data=bytes(range(12)))
+    depth = types.SimpleNamespace(header=header, height=2, width=2, step=4,
+                                  encoding='16UC1', data=bytes(range(8)), is_bigendian=False)
+    node.on_camera_info(types.SimpleNamespace(header=header, width=2, k=[2., 0., 1.]))
+    node.colors.append((10., image))
+    node.depths.append((10., depth))
+    calls = []
+
+    def encode(ext, pixels, options):
+        calls.append(ext)
+        return True, pixels
+
+    monkeypatch.setattr(sensors, 'time', types.SimpleNamespace(monotonic=lambda: 10.07))
+    monkeypatch.setattr(node, 'projected_lidar', lambda *args: calls.append('lidar'))
+    monkeypatch.setattr(sensors, 'cv2', types.SimpleNamespace(
+        COLOR_RGB2BGR=1, INTER_AREA=1, INTER_NEAREST=0, IMWRITE_JPEG_QUALITY=1, IMWRITE_PNG_COMPRESSION=1,
+        cvtColor=lambda x, _: x, resize=lambda x, *a, **kw: x, imencode=encode))
+    frame = node.frame(requested_at=10.03, preview_only=True)
+    assert frame['request_age'] == pytest.approx(.03)
+    assert frame['stamp'] == 321 and frame['color']
+    assert node.frame(preview_only=True, after_stamp='321') is None
+    assert calls == ['.jpg']
+    normal = node.frame(allow_color_only=True)
+    assert normal['color'] == frame['color'] and normal['depth']
+    assert calls == ['.jpg', '.jpg', '.png', 'lidar']
+    node.colors.clear()
+    node.colors.append((9., image))
+    with pytest.raises(ValueError, match='彩色相机数据超时'):
+        node.frame(preview_only=True)
+
+
 def test_direct_inverse_and_chained_transforms(sensors):
     bridge = sensors.Sensors()
     assert bridge.subscriptions['/tf_static'].durability == 'transient_local'

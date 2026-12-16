@@ -79,6 +79,24 @@ def test_manual_drive_stops_for_video_chassis_and_power_faults(failure):
     assert drive.velocity(frame, health, now+.01) == (-.25, 1.)
 
 
+def test_browser_timeout_never_masks_camera_loss_or_resumes_a_held_key():
+    drive, cmd, frame, health = begin(10., (1, 0))
+    for seq, now in enumerate([10.1, 10.2, 10.3, 10.351], 2):
+        drive.input(dict(cmd, seq=seq), now)
+    assert drive.velocity(frame, health, now) == (0., 0.)
+    assert drive.reason == '车头画面已过期，松键后重试'
+
+    drive, cmd, _, health = begin(20., (1, 0))
+    for seq, now in enumerate([20.1, 20.2, 20.3, 20.351], 2):
+        frame = dict(observation_id=str(seq), captured_at=now)
+        drive.offered_frame(frame)
+        drive.input(dict(cmd, seq=seq), now)
+    assert drive.velocity(frame, health, now) == (0., 0.)
+    assert drive.reason == '浏览器画面已过期，松键后重试'
+    drive.input(dict(cmd, seq=6, frame=frame['observation_id']), now+.01)
+    assert drive.velocity(frame, health, now+.01) == (0., 0.)
+
+
 def test_pivot_uses_legacy_bridge_turn_limit_and_rejects_invalid_new_limit():
     drive, _, frame, health = begin(10., (0, -1))
     del health['manual_limits']['spin_rad_s']

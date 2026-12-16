@@ -347,6 +347,100 @@ def test_object_snapshot_uses_same_frame_and_leaves_control_idle(viewer):
     assert viewer.passage.id is None and not viewer.session.armed and viewer.pending_command is None
 
 
+def test_teleop_stream_legacy_bridge_skips_backlog_and_preserves_capture_timestamp(viewer, monkeypatch):
+    bridge = types.SimpleNamespace(request=lambda *a, **kw: None, close=lambda: None,
+                                   getresponse=lambda: types.SimpleNamespace(status=404, read=lambda _: b''))
+    monkeypatch.setattr(viewer, 'HTTPConnection', lambda *a, **kw: bridge)
+    monkeypatch.setattr(viewer, 'time', types.SimpleNamespace(monotonic=lambda: 10.))
+    client = viewer.app.test_client()
+    first = dict(observation_id='1796807627566233959', captured_at=9.8, jpeg='YWJj')
+    viewer.passage.frame = first
+    with client.get('/teleop/frames', buffered=False) as response:
+        assert response.mimetype == 'text/event-stream'
+        assert response.headers['Cache-Control'] == 'no-store'
+        chunks = iter(response.response)
+        assert next(chunks).startswith(b'retry:')
+
+        def read_event():
+            line = next(chunks)
+            assert line.startswith(b'data: ') and line.endswith(b'\n\n')
+            return json.loads(line[6:])
+
+        assert read_event() == dict(boot=viewer.BOOT_MARKER, id=first['observation_id'],
+                                    captured_at=9.8, jpeg='YWJj')
+        # Pause the HTTP consumer while the capture slot is replaced twice.
+        assert viewer.lock.acquire(blocking=False)
+        try:
+            viewer.passage.frame = dict(first, observation_id='skipped', captured_at=9.85)
+            viewer.passage.frame = dict(first, observation_id='newest', captured_at=9.9, jpeg='ZA==')
+        finally:
+            viewer.lock.release()
+        assert read_event() == dict(boot=viewer.BOOT_MARKER, id='newest', captured_at=9.9, jpeg='ZA==')
+        assert list(viewer.teleop.frames) == [(first['observation_id'], 9.8), ('newest', 9.9)]
+        viewer.passage.frame = dict(viewer.passage.frame)
+        assert next(chunks).startswith(b':')
+        viewer.passage.frame = dict(first, observation_id='old', captured_at=9.6)
+        assert next(chunks).startswith(b':')
+        viewer.passage.frame = None
+        assert next(chunks).startswith(b':')
+        viewer.passage.frame = dict(first, observation_id='back', captured_at=10.)
+        assert read_event()['id'] == 'back'
+        assert [fid for fid, _ in viewer.teleop.frames] == [first['observation_id'], 'newest', 'back']
+
+
+def test_teleop_preview_is_independent_of_slow_fusion_and_needs_display_ack(viewer, monkeypatch):
+    import teleop
+
+    clock = [10.]
+    timer = types.SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda _: None)
+    monkeypatch.setattr(viewer, 'time', timer)
+    monkeypatch.setattr(teleop, 'time', timer)
+    requests = []
+    stamp = 1796807627566233959
+    frames = iter([(200, stamp, .02), (204, 0, 0.), (200, stamp, 0.),
+                   (200, stamp + 1, .36), (200, stamp + 2, .025)])
+
+    class Bridge:
+        closed = False
+
+        def request(self, method, path, headers):
+            assert (method, path) == ('GET', '/teleop-frame')
+            requests.append(headers['X-After-Frame'])
+
+        def getresponse(self):
+            status, identifier, age = next(frames)
+            clock[0] += .01
+            body = json.dumps(dict(stamp=identifier, request_age=age, color='YWJj')).encode()
+            return types.SimpleNamespace(status=status, read=lambda _: body if status == 200 else b'')
+
+        def close(self):
+            self.closed = True
+
+    bridge = Bridge()
+    monkeypatch.setattr(viewer, 'HTTPConnection', lambda *a, **kw: bridge)
+    viewer.passage.frame = dict(observation_id='fusion', captured_at=9.8, jpeg='ZA==')
+    with viewer.app.test_client().get('/teleop/frames', buffered=False) as response:
+        stream = iter(response.response)
+        assert next(stream).startswith(b'retry:')
+        first = json.loads(next(stream)[6:])
+        assert first['captured_at'] == pytest.approx(9.98)
+        assert first['id'] == str(stamp)
+        drive = viewer.teleop
+        cmd = dict(token=drive.start(clock[0]), seq=1, forward=1, turn=0, frame=first['id'])
+        drive.input(cmd, clock[0])
+        for _ in range(3):
+            assert next(stream).startswith(b':')  # no new capture, repeated stamp, expired capture
+        last = json.loads(next(stream)[6:])
+        assert last['id'] == str(stamp + 2)
+        assert [x[0] for x in drive.frames] == [first['id'], last['id']]
+        assert drive.view_at == first['captured_at']  # offering a frame cannot move the watchdog
+        drive.input(dict(cmd, seq=2, frame=last['id']), clock[0])
+        assert drive.view_at == last['captured_at']
+        assert viewer.passage.frame['observation_id'] == 'fusion'
+    assert bridge.closed
+    assert requests == ['0', str(stamp), str(stamp), str(stamp), str(stamp + 1)]
+
+
 def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, monkeypatch):
     client = viewer.app.test_client()
     now = viewer.time.monotonic()

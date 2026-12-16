@@ -16,7 +16,7 @@ from follow_session import FollowSession
 from multimodal import Passage, TRIAL_SECONDS, TRIAL_STARTUP_SECONDS, TRIAL_SPEED_MPS, trial_clearance_reason
 from object_search import ObjectSearch
 from search_patrol import NavClient, Patrol, bridge as room_bridge, load_grid
-from teleop import OdomTrail, Teleop, VIDEO_TIMEOUT, drive_limits, drive_unavailable
+from teleop import OdomTrail, Teleop, VIDEO_TIMEOUT, drive_limits, drive_unavailable, preview_frames
 from follow_settings import SETTINGS, VERSION
 from runtime_paths import RESOURCE_ROOT, TEMPLATES_DIR, config_path
 import threading
@@ -51,6 +51,7 @@ DISPLAY_RESULT_TIMEOUT = 1.25
 TRACKER_CONFIG = str(config_path('botsort_reid.yaml'))
 lock = threading.Lock()
 observations_changed = threading.Condition(lock)
+teleop_frame_ready = threading.Condition(lock)
 motion_lock = threading.Lock()
 state = {'enabled': bool(EDGE_MODEL), 'status': '正在连接相机', 'frame': None,
          'ids': [], 'generation': 0, 'detect_ms': None}
@@ -393,6 +394,7 @@ def disconnect(reason):
         with lock:
             state.update(status=reason, frame=None, ids=[])
             passage.frame = None
+            teleop_frame_ready.notify_all()
             observations.clear()
             observation_sensors = None
             observations_changed.notify_all()
@@ -418,6 +420,7 @@ def capture():
                 with lock:
                     passage.frame = dict(observation_id=str(stamp), captured_at=captured_at,
                                          scan_at=sensors.scan_at, sectors=sensors.sectors, jpeg=sensors.jpeg)
+                    teleop_frame_ready.notify_all()
                     latest_search_sensors = sensors
                     state['capture_fetch_ms'] = round((time.monotonic() - tick) * 1000, 1)
                     state['capture_age_ms'] = round((time.monotonic() - captured_at) * 1000, 1)
@@ -959,14 +962,60 @@ def teleop_conflict():
 
 @app.get('/teleop')
 def teleop_page():
-    return render_template('teleop.html') if EDGE_MODEL else ('', 404)
+    if not EDGE_MODEL:
+        return '', 404
+    return render_template('teleop.html', video_timeout_ms=round(VIDEO_TIMEOUT * 1000))
+
+
+def fresh_teleop_frame(frame):
+    return bool(frame and frame.get('jpeg') and 0 <= time.monotonic() - frame['captured_at'] <= VIDEO_TIMEOUT)
+
+
+def teleop_video_frames():
+    connection = HTTPConnection('127.0.0.1', 18767, timeout=VIDEO_TIMEOUT)
+    try:
+        yield from preview_frames(connection, EDGE_CAPTURE_PERIOD_S)
+    except SENSOR_ERRORS:
+        # End the stream on transport faults. EventSource will open a clean connection.
+        return
+    finally:
+        connection.close()
+
+    # Only a bridge without /teleop-frame (404) falls back to the shared capture slot.
+    previous = None
+    while True:
+        with teleop_frame_ready:
+            teleop_frame_ready.wait_for(lambda: passage.frame is not previous, timeout=.5)
+            previous = passage.frame
+        yield previous
+
+
+@app.get('/teleop/frames')
+def teleop_frames():
+    if not EDGE_MODEL:
+        return '', 404
+
+    def events():
+        yield b'retry: 150\n\n'
+        last_id = None
+        for frame in teleop_video_frames():
+            if not fresh_teleop_frame(frame) or frame['observation_id'] == last_id:
+                yield b': waiting\n\n'
+                continue
+            last_id = frame['observation_id']
+            with lock:
+                teleop.offered_frame(frame)
+            packet = dict(boot=BOOT_MARKER, id=last_id, captured_at=frame['captured_at'], jpeg=frame['jpeg'])
+            yield b'data: ' + json.dumps(packet, separators=(',', ':')).encode() + b'\n\n'
+
+    return Response(events(), mimetype='text/event-stream', headers={'X-Accel-Buffering': 'no'})
 
 
 @app.get('/teleop/frame.jpg')
 def teleop_frame():
     with lock:
         frame = passage.frame
-        if not frame or not frame.get('jpeg') or time.monotonic()-frame['captured_at'] > VIDEO_TIMEOUT:
+        if not fresh_teleop_frame(frame):
             return {'error': '等待车头画面'}, 503
         identifier = frame['observation_id']
         if request.args.get('after') == identifier:

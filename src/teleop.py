@@ -1,7 +1,9 @@
-"""Operator-owned manual drive and measured wheel-odometry trail. Called under the console lock."""
+"""Manual drive, odometry trail and preview transport. Only drive state needs the console lock."""
 from collections import deque
+import json
 import math
 import secrets
+import time
 
 
 INPUT_TIMEOUT = .22
@@ -10,6 +12,33 @@ VIDEO_TIMEOUT = .35
 
 def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
+
+
+def preview_frames(connection, period):
+    """Read one latest image per interval over a dedicated keep-alive connection."""
+    stamp = 0
+    while True:
+        started = time.monotonic()
+        connection.request('GET', '/teleop-frame', headers={'X-After-Frame': str(stamp)})
+        response = connection.getresponse()
+        body = response.read(512_000)
+        if response.status == 404:  # An older bridge only supports the shared /frame capture.
+            return
+        frame = None
+        if response.status == 200:
+            packet = json.loads(body)
+            age = packet['request_age']
+            if (not finite(age) or age < 0 or type(packet['stamp']) is not int
+                    or not isinstance(packet['color'], str) or not packet['color']):
+                raise ValueError('遥控画面时间或内容无效')
+            if packet['stamp'] > stamp:
+                stamp = packet['stamp']
+                # Count the whole local request against the video budget, including JPEG encoding.
+                frame = dict(observation_id=str(stamp), captured_at=started-age, jpeg=packet['color'])
+        elif response.status != 204:
+            raise ValueError('遥控相机暂不可用')
+        yield frame
+        time.sleep(max(0., period - (time.monotonic() - started)))
 
 
 def usable_odom(odom, max_age):
@@ -148,7 +177,7 @@ class Teleop:
         if not self.token or not any(self.axes) or self.blocked:
             return 0., 0.
         reason = drive_unavailable(frame, health, now)
-        if now - self.view_at > VIDEO_TIMEOUT:
+        if not reason and now - self.view_at > VIDEO_TIMEOUT:
             reason = '浏览器画面已过期'
         if reason:
             self.blocked = True
