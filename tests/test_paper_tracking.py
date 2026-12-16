@@ -1,5 +1,6 @@
 import io
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -28,6 +29,36 @@ def test_paper_only_uses_class_zero_and_filters_weak_predictions_on_full_image()
     detector._predict = lambda blob: np.zeros((1, 9, 1), dtype=np.float32)
     with pytest.raises(ValueError, match='Expected'):
         detector.paper_candidates(Image.new('RGB', (320, 240)))
+
+
+@pytest.mark.parametrize('policy,expected', [(None, 2), ('v2', 2), ('v1', 1)])
+def test_only_opted_in_paper_models_remove_a_smaller_duplicate(monkeypatch, policy, expected):
+    def setup(detector, model):
+        tags = {} if policy is None else {'wheeltec.paper_fragments': policy}
+        detector.session = SimpleNamespace(get_modelmeta=lambda: SimpleNamespace(custom_metadata_map=tags))
+        detector.model_info = {}
+        detector.width, detector.height = 512, 384
+        detector._predict = lambda blob: np.array([[
+            [224, 218], [106, 133], [30, 56], [40, 82], [.57, .78]
+        ]], dtype=np.float32)
+
+    monkeypatch.setattr(CudaPaperDetector, '__init__', setup)
+    detector = PaperOnlyDetector('local.onnx')
+    boxes = detector.paper_candidates(Image.new('RGB', (512, 384)))
+    assert len(boxes) == expected
+    assert boxes[0]['confidence'] == pytest.approx(.78)
+    assert detector.model_info.get('paper_fragments') == ('v1' if expected == 1 else None)
+
+
+@pytest.mark.parametrize('other,score', [
+    ([85, 40, 115, 70], .5),    # A smaller ball at the edge of the larger one.
+    ([20, 20, 85, 85], .5),     # Comparable areas.
+    ([35, 35, 65, 65], .76),    # Close confidence scores.
+    ([100, 40, 130, 70], .5),   # Touching edges.
+])
+def test_fragment_filter_keeps_distinct_or_ambiguous_balls(other, score):
+    parent = {'xyxy': [0, 0, 100, 100], 'confidence': .8}
+    assert not PaperOnlyDetector._is_fragment({'xyxy': other, 'confidence': score}, parent)
 
 
 def test_model_identity_stays_visible_when_waiting_for_camera():

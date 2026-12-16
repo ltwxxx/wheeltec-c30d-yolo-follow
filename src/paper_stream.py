@@ -70,10 +70,37 @@ class PaperOnlyDetector(CudaPaperDetector):
     names = ('Paper',)
     paper_only = True
     threshold = .45
+    suppress_fragments = False
+
+    def __init__(self, model):
+        super().__init__(model)
+        metadata = self.session.get_modelmeta().custom_metadata_map
+        self.suppress_fragments = metadata.get('wheeltec.paper_fragments') == 'v1'
+        if self.suppress_fragments:
+            self.model_info['paper_fragments'] = 'v1'
+
+    @staticmethod
+    def _is_fragment(candidate, parent):
+        """Catch a weaker box around part of a ball when its IoU is small."""
+        if parent['confidence'] - candidate['confidence'] < .08:
+            return False
+        x, y, r, s = candidate['xyxy']
+        a, b, c, d = parent['xyxy']
+        area = (r - x) * (s - y)
+        if area > .35 * (c - a) * (d - b):
+            return False
+        overlap = max(0, min(r, c) - max(x, a)) * max(0, min(s, d) - max(y, b))
+        return overlap >= .65 * area
 
     def paper_candidates(self, image):
-        return [box for _, box in self._boxes(image, len(self.names), confidence=self.threshold,
-                                               iou_threshold=.45, only_class=0)]
+        # _boxes returns positive-area boxes in descending confidence order.
+        kept = []
+        for _, box in self._boxes(image, len(self.names), confidence=self.threshold,
+                                  iou_threshold=.45, only_class=0):
+            if self.suppress_fragments and any(self._is_fragment(box, other) for other in kept):
+                continue
+            kept.append(box)
+        return kept
 
 
 def read_camera_frame(stream):
