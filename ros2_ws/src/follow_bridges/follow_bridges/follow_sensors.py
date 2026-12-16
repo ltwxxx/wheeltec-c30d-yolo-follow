@@ -377,7 +377,8 @@ class Sensors(Node):
                     "depth_age_s": now - self.depths[-1][0] if self.depths else None,
                     "scan_age_s": now - self.scan[0] if self.scan else None}
 
-    def frame(self, *, requested_at=None, after_stamp=None, allow_color_only=False, preview_only=False):
+    def frame(self, *, requested_at=None, after_stamp=None, allow_color_only=False,
+              preview_only=False, native_preview=False):
         with self.lock:
             colors, depths = list(self.colors), [] if preview_only else list(self.depths)
             info, scan = self.camera_info, self.scan
@@ -413,9 +414,12 @@ class Sensors(Node):
             return None
         rgb = np.ndarray((color.height, color.width, 3), dtype=np.uint8,
                          buffer=color.data, strides=(color.step, 3, 1))
-        preview = cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
-                             (320, 240), interpolation=cv2.INTER_AREA)
-        color_ok, jpeg = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 50])
+        # Fullscreen gets the actual color sensor pixels. Keep the calibrated 320x240
+        # geometry and the original bitrate for all other consumers.
+        native = preview_only and native_preview
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        preview = bgr if native else cv2.resize(bgr, (320, 240), interpolation=cv2.INTER_AREA)
+        color_ok, jpeg = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 95 if native else 50])
         if not color_ok:
             raise ValueError("图像压缩失败")
         if preview_only:
@@ -468,6 +472,7 @@ def handler(sensors):
                     data = sensors.frame(requested_at=requested_at,
                                          after_stamp=self.headers.get("X-After-Frame"),
                                          preview_only=self.path == "/teleop-frame",
+                                         native_preview=self.headers.get("X-Preview-Detail") == "native",
                                          allow_color_only=self.headers.get("X-Allow-Color-Only") == "1")
                 elif self.path == "/scan":
                     data = sensors.scan_status()

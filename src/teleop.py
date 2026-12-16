@@ -21,7 +21,10 @@ def preview_frames(connection, period):
     stamp = 0
     while True:
         started = time.monotonic()
-        connection.request('GET', '/teleop-frame', headers={'X-After-Frame': str(stamp)})
+        headers = {'X-After-Frame': str(stamp)}
+        if period is None:
+            headers['X-Preview-Detail'] = 'native'
+        connection.request('GET', '/teleop-frame', headers=headers)
         response = connection.getresponse()
         body = response.read(512_000)
         if response.status == 404:  # An older bridge only supports the shared /frame capture.

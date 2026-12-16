@@ -102,6 +102,30 @@ def test_fast_color_stream_counts_unique_stamps_and_uses_native_padded_rows(sens
     assert node.next_color_jpeg(None) == (1, 200, bytes(range(6)) + bytes(range(8, 14)))
 
 
+def test_fullscreen_encodes_native_color_only_for_teleop(sensors, monkeypatch):
+    node = sensors.Sensors()
+    node.on_camera_info(types.SimpleNamespace(header=Header(), width=640, k=[430., 0., 320.]))
+    image = types.SimpleNamespace(header=Header(), height=480, width=640, step=1920,
+                                  encoding='rgb8', data=bytes(480 * 1920))
+    node.colors.append((10., image))
+    calls = []
+
+    def encode(ext, pixels, options):
+        calls.append((ext, pixels.shape, options[-1]))
+        return True, np.array([1], dtype=np.uint8)
+
+    monkeypatch.setattr(sensors, 'time', types.SimpleNamespace(monotonic=lambda: 10.05))
+    monkeypatch.setattr(sensors, 'cv2', types.SimpleNamespace(
+        COLOR_RGB2BGR=1, INTER_AREA=1, IMWRITE_JPEG_QUALITY=1, cvtColor=lambda x, _: x,
+        resize=lambda x, size, **kw: x[:size[1], :size[0]], imencode=encode))
+    node.frame(preview_only=True, native_preview=True)
+    node.frame(preview_only=True)
+    node.frame(allow_color_only=True, native_preview=True)
+    assert calls == [('.jpg', (480, 640, 3), 95),
+                     ('.jpg', (240, 320, 3), 50),
+                     ('.jpg', (240, 320, 3), 50)]
+
+
 def test_teleop_preview_uses_fresh_rgb_without_depth_or_lidar_work(sensors, monkeypatch):
     node = sensors.Sensors()
     header = Header()

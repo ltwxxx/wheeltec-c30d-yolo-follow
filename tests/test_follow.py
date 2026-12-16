@@ -407,6 +407,7 @@ def test_teleop_preview_is_independent_of_slow_fusion_and_needs_display_ack(view
 
         def request(self, method, path, headers):
             assert (method, path) == ('GET', '/teleop-frame')
+            assert headers.get('X-Preview-Detail') == ('native' if query == '?fps=60' else None)
             requests.append(headers['X-After-Frame'])
 
         def getresponse(self):

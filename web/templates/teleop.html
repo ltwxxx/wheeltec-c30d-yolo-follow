@@ -45,6 +45,8 @@
     .full-view h2::before{content:"";width:9px;height:9px;border-radius:50%;background:#ffad70}
     .full-view .camera:has([data-live="true"]) h2::before{background:var(--lime);box-shadow:0 0 10px #c6f38380}
     .full-view .heading .row{gap:18px}
+    #sourceSize{display:none}
+    @media(min-width:560px){.full-view #sourceSize{display:inline;color:#e0e9e4;font-size:13px;font-weight:400}}
     .full-view #videoInfo{color:#fff;font-size:15px}
     .full-view .view-button,.full-view .key:not(.held),.full-view #arm:disabled{color:#fff;background:#0e1c1be0;border-color:#ffffff50;box-shadow:none}
     .full-view .view-button{min-height:40px;padding-inline:14px}
@@ -77,7 +79,7 @@
   <main class="wrap">
     <div class="title"><h1>遥控驾驶</h1><span class="pill" id="link">正在连接车端</span></div>
     <div class="layout" id="driveView">
-      <section class="panel camera"><div class="heading"><h2>车头相机</h2>
+      <section class="panel camera"><div class="heading"><h2>车头相机<span class="mono" id="sourceSize"></span></h2>
         <div class="row"><span class="small mono" id="videoInfo" title="显示帧率与当前画面从采集至今的估算时间">— FPS</span>
           <button class="view-button" id="fullscreen" type="button" aria-pressed="false" aria-keyshortcuts="F" title="全屏高帧率预览（F）">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path class="expand" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><path class="shrink" d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/></svg>
@@ -191,14 +193,25 @@
           Uint8Array.from(atob(packet.jpeg), c=>c.charCodeAt(0));
         frame = await createImageBitmap(new Blob([bytes], {type:'image/jpeg'}));
         if (source!==stream || !usable(packet)) return;
-        if (camera.width!==frame.width || camera.height!==frame.height) {camera.width=frame.width;camera.height=frame.height;}
-        cameraCtx.drawImage(frame,0,0);
+        // Scale once for the fullscreen viewport. Keep the source size separate from
+        // the display buffer and bound the work on high-DPI screens.
+        const scale=fullView ? Math.min(4,Math.max(1,devicePixelRatio *
+          Math.min(innerWidth/frame.width,innerHeight/frame.height))) : 1;
+        const width=Math.round(frame.width*scale), height=Math.round(frame.height*scale);
+        if (camera.width!==width || camera.height!==height) {
+          camera.width=width;camera.height=height;
+          cameraCtx.imageSmoothingQuality='high';
+        }
+        cameraCtx.drawImage(frame,0,0,width,height);
         // Only acknowledge the actual image on the canvas, never a queued frame.
         shownFrame = packet.id;
         shownAt = packet.captured_at*1000 + clockOffset;
         if (lease && (keyboard.size || pointers.size)) sendKeys();
         const size=frame.width+' × '+frame.height;
-        if (el('resolution').textContent!==size) el('resolution').textContent=size;
+        if (el('resolution').textContent!==size) {
+          el('resolution').textContent=size;
+          el('sourceSize').textContent='原生 '+size;
+        }
         const now = performance.now();
         videoCount++;
         if (now-fpsStart>=1000) {
