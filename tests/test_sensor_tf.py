@@ -257,6 +257,20 @@ def test_scan_status_returns_native_scan_geometry_without_nonfinite_json_values(
     assert result['angle_min'] == -1.0
     assert result['angle_increment'] == 0.5
     assert result['ranges'] == [1.0, None, None]
+    assert result['mapping'] is None
+
+    base = transform('map', 'base_footprint', 2., 3., np.pi / 2)
+    base.header.stamp.sec = 12
+    bridge.on_transform(types.SimpleNamespace(transforms=[base]))
+    bridge.on_transform_static(types.SimpleNamespace(transforms=[
+        transform('base_footprint', 'laser', .15, 0.)
+    ]))
+    mapping = bridge.scan_status()['mapping']
+    assert np.allclose(mapping['pose'], [2., 3., np.pi / 2])
+    assert np.allclose(mapping['laser_xy'], [2., 3.15])
+    assert np.allclose(mapping['axes'], [[0., -1.], [1., 0.]])
+    message.header.stamp.sec = 13
+    assert bridge.scan_status()['mapping'] is None
 
 
 def test_depth_samples_are_projected_into_map_frame_with_rgb():

@@ -1,0 +1,360 @@
+<section id="explore" aria-label="AI 补图演练" class="panel">
+  <div class="xp-head">
+    <div><h2>AI 补图演练</h2><p>仅预览 · 不向底盘发送行驶指令</p></div>
+    <div class="xp-controls">
+      <button id="xp-run" class="primary">3090 分析</button>
+      <button id="xp-refresh">重算路线</button>
+      <button id="xp-stop" class="danger">停止实车任务</button>
+    </div>
+  </div>
+  <div class="xp-body">
+    <div class="xp-map">
+      <div class="xp-filters">
+        <button data-choose="all" aria-pressed="true">全图</button>
+        <button data-choose="right">右上区域</button>
+        <button data-choose="area">框选补扫区</button>
+        <button data-choose="block">添加禁入框</button>
+        <button id="xp-undo" disabled>撤销禁入框</button>
+      </div>
+      <div class="xp-surface">
+        <canvas id="xp-map" aria-label="补图候选和路径，蓝点为车身中心"></canvas>
+        <div id="xp-empty">等待读取 SLAM 地图</div>
+      </div>
+      <div class="xp-key">
+        <span style="--swatch:#fead43">待补边界</span><span style="--swatch:#59dabe">候选路线</span>
+        <span style="--swatch:#ff796c">中心间距不足 35 cm</span><span style="--swatch:#73baff">实时回波</span>
+      </div>
+    </div>
+    <aside class="xp-results">
+      <div class="xp-row"><b id="xp-label">观察点</b><span class="pill" id="xp-time">待分析</span></div>
+      <div id="xp-drift" role="status" hidden></div>
+      <label class="xp-auto xp-origin"><input id="xp-virtual" type="checkbox">从建图原点模拟，保留实车位置</label>
+      <div class="xp-counts" id="xp-counts">停稳后自动读取已知空地与未知区域的交界。</div>
+      <div id="xp-options" role="group" aria-label="选择候选路线"></div>
+      <div class="xp-play">
+        <button id="xp-play" disabled>模拟前往</button>
+        <button id="xp-back" disabled>模拟返回</button>
+        <span id="xp-progress"></span>
+      </div>
+      <div id="xp-status" role="status" aria-live="polite">在地图上拖动框选可限定目标范围。禁入框只约束本次预览。</div>
+      <div class="xp-vision">
+        <div class="xp-row"><b id="xp-engine">模型复核</b><span class="pill" id="xp-choice">未运行</span></div>
+        <div class="xp-scene"><img id="xp-frame" alt="本次模型查看的车头照片" hidden>
+          <div><p id="xp-reason">点击「3090 分析」，同时查看这一帧车头照片和候选路线图。</p>
+          <small id="xp-frame-id"></small></div></div>
+      </div>
+      <label class="xp-auto"><input id="xp-auto" type="checkbox">停稳后自动复核位置或地图变化</label>
+    </aside>
+  </div>
+</section>
+<style>
+  #explore{margin:0 0 17px;scroll-margin-top:12px}
+  #explore button{font-size:13px;min-height:34px}
+  .xp-head,.xp-controls,.xp-row,.xp-filters,.xp-key,.xp-play,.xp-auto{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .xp-head,.xp-row{justify-content:space-between}
+  .xp-head{padding:14px 18px;border-bottom:1px solid var(--line)}
+  .xp-head h2{font-size:21px}.xp-head p,.xp-counts,.xp-results small,.xp-auto{color:var(--muted);font-size:12px}
+  .xp-body{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(320px,1fr)}
+  .xp-map{background:#142522;color:white;display:flex;flex-direction:column;min-width:0}
+  .xp-filters,.xp-key{padding:12px 16px}
+  #explore .xp-filters button{min-height:30px;padding:4px 10px;border:1px solid #455a54;color:#e2eee7;background:transparent;font-weight:500}
+  #explore .xp-filters [aria-pressed=true]{background:#def8ac;color:#143522;border-color:#def8ac;font-weight:700}
+  .xp-surface{position:relative;height:clamp(350px,50vh,590px);flex:1 0 auto;overflow:hidden}
+  #xp-map{display:block;width:100%;height:100%;position:absolute;touch-action:pan-y}
+  #xp-empty{position:absolute;inset:44% 12% auto;text-align:center;pointer-events:none;color:#c5dbcb}
+  .xp-key{font-size:12px;color:#e0ece6;gap:7px 16px}
+  .xp-key span:before{content:"";display:inline-block;width:9px;height:9px;border-radius:3px;background:var(--swatch);margin-right:6px}
+  .xp-results{padding:17px;display:flex;flex-direction:column;gap:11px;font-size:14px;min-width:0}
+  .xp-results .pill{font-size:12px;font-variant-numeric:tabular-nums}
+  #xp-options{display:grid;gap:6px}
+  #xp-options button{display:flex;align-items:center;gap:10px;padding:7px;text-align:left;background:#f7f9f5;border-color:#e1e7dc}
+  #xp-options button[aria-pressed=true]{border-color:#358274;background:#eef8ed}
+  #xp-options em{width:27px;line-height:27px;border-radius:50%;font-style:normal;text-align:center;background:#deebe1;color:#23433e}
+  #xp-options button[aria-pressed=true] em{background:#116e63;color:white}
+  #xp-options small{margin-left:auto;font-weight:500;text-align:right}
+  #xp-progress{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+  #xp-status{border-radius:8px;background:#f2f5f0;color:#496456;padding:10px 12px;font-size:13px}
+  #xp-status[data-warn=true]{color:#79490d;background:#fff3df}
+  #xp-drift{border-left:3px solid #bd4238;padding:6px 11px;background:#fff2ec;color:#882f25;font-size:13px}
+  .xp-vision{border-top:1px solid var(--line);padding-top:12px}
+  .xp-scene{display:flex;align-items:flex-start;gap:12px;font-size:13px;line-height:1.6;margin-top:10px;overflow-wrap:anywhere}
+  #xp-frame{width:36%;max-width:182px;border-radius:6px}
+  .xp-auto{margin-top:auto;cursor:pointer;justify-content:flex-start}.xp-auto input{min-height:auto;width:auto;accent-color:#146d58}
+  .xp-origin{margin-top:0;font-size:13px;color:var(--ink)}
+  @media(max-width:890px){.xp-body{grid-template-columns:1fr}.xp-surface{height:clamp(240px,59vw,470px)}}
+  @media(max-width:490px){.xp-head,.xp-results,.xp-filters,.xp-key{padding:12px}.xp-controls{gap:5px}#explore button{padding-inline:8px}.xp-filters{gap:5px}}
+</style>
+<script>
+document.addEventListener('DOMContentLoaded',()=>{
+  const el=name=>document.getElementById('xp-'+name), cv=el('map'), ctx=cv.getContext('2d');
+  const endpoint='http://127.0.0.1:8771/plan';
+  const text=(key,value)=>{el(key).textContent=value;};
+  const notice=(value,warn=false)=>{text('status',value);el('status').dataset.warn=String(warn);};
+  let ref=null,bitmap=null,plan=null,sel=0,bounds=null,zones=[],tool='all',corner=null,drag=null;
+  let seq=0,pending=null,stamp=0,stale=false,advance=0,direction=0,clock=0,view=null,lastFix=0;
+  let nextTry=0,lastAttempt=0,activeSession=null,initialized=false;
+  let samples=[],drifting=false,checking=false;
+  const path=()=>plan?.candidates[sel]?.path||[];
+  function setMap(m){
+    ref=m;bitmap=null;
+    const im=new Image();
+    im.onload=()=>{
+      if(ref!==m)return;
+      const layer=document.createElement('canvas');layer.width=m.width;layer.height=m.height;
+      const c=layer.getContext('2d');c.drawImage(im,0,0);
+      const pixels=c.getImageData(0,0,m.width,m.height);
+      for(let i=0;i<pixels.data.length;i+=4){
+        const v=pixels.data[i];
+        pixels.data.set(v===205?[44,64,61]:v===0?[9,25,27]:[223,233,219],i);
+      }
+      c.putImageData(pixels,0,0);bitmap=layer;draw();
+    };
+    im.src='data:image/png;base64,'+m.image;
+  }
+  function draw(){
+    if(!ref||!bitmap||!cv.clientWidth)return;
+    const W=cv.clientWidth,H=cv.clientHeight,dpr=Math.min(window.devicePixelRatio||1,2);
+    if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);}
+    ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+    const {width:w,height:h,resolution:r,origin:o}=ref,k=Math.min((W-20)/w,(H-18)/h),x=(W-w*k)/2,y=(H-h*k)/2;
+    view={k,x,y,w,h,o,r};
+    el('empty').hidden=true;ctx.imageSmoothingEnabled=false;ctx.drawImage(bitmap,x,y,k*w,k*h);
+    const pixel=([i,j])=>[x+(i+.5)*k,y+(h-.5-j)*k];
+    const world=([a,b])=>[x+(a-o[0])*k/r,y+(h-(b-o[1])/r)*k];
+    function line(points,col,size,dash=[]){
+      ctx.beginPath();ctx.setLineDash(dash);ctx.strokeStyle=col;ctx.lineWidth=size;ctx.lineJoin='round';ctx.lineCap='round';
+      points.forEach(([a,b],i)=>i?ctx.lineTo(a,b):ctx.moveTo(a,b));ctx.stroke();ctx.setLineDash([]);
+    }
+    function marker([a,b],col,radius,label=''){
+      ctx.beginPath();ctx.arc(a,b,radius,0,Math.PI*2);ctx.fillStyle=col;ctx.fill();ctx.lineWidth=1.7;ctx.strokeStyle='#fff';ctx.stroke();
+      if(label){ctx.fillStyle='#fff';ctx.font='bold 12px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(label,a,b);}
+    }
+    function box(rect,col){
+      const a=world(rect),b=world(rect.slice(2));ctx.fillStyle=col+'22';ctx.strokeStyle=col;ctx.lineWidth=1.8;
+      ctx.fillRect(...a,b[0]-a[0],b[1]-a[1]);ctx.strokeRect(...a,b[0]-a[0],b[1]-a[1]);
+    }
+    ctx.save();ctx.beginPath();ctx.rect(x,y,k*w,k*h);ctx.clip();
+    if(bounds)box(bounds,'#078878');zones.forEach(z=>box(z,'#d93939'));
+    if(drag)box(drag,tool==='block'?'#ef4d46':'#08b398');
+    if(plan){
+      ctx.globalAlpha=stale ? .46 : 1;
+      for(const [arr,col,size] of [[plan.scan_points,'#3381df',2.4],[plan.edges,'#ff9f23',Math.max(3,k)]]){
+        ctx.fillStyle=col;
+        for(const p of arr){const [a,b]=pixel(p);ctx.fillRect(a-size/2,b-size/2,size,size);}
+      }
+      const chosen=plan.candidates[sel];
+      if(chosen){
+        const pts=chosen.path.map(pixel);
+        line(pts,'#15534b',5);line(pts,'#51daba',2.3);
+        for(const i of chosen.tight)line([pts[Math.max(0,i-1)],pts[i]],'#eb4e44',4);
+        line([pixel(chosen.cell),pixel(chosen.aim)],'#935611',2,[4,4]);
+        marker(pixel(chosen.aim),'#ec9426',4);
+      }
+      plan.candidates.forEach((c,i)=>marker(pixel(c.cell),i===sel?'#007c69':'#4b615b',i===sel?12:10,c.id));
+      const [a,b]=world(plan.pose),angle=plan.pose[2];
+      line([[a,b],[a+19*Math.cos(angle),b-19*Math.sin(angle)]],'#1758ab',4);
+      marker([a,b],plan.virtual?'#764cb4':'#225ca9',plan.virtual?12:7,plan.virtual?'起':'');
+      if(plan.virtual)marker(world(plan.live_pose),'#225ca9',12,'车');
+      if(chosen&&advance>0){
+        const at=Math.floor(advance),p=chosen.path[at],q=chosen.path[at+1]||p;
+        marker(pixel(p.map((u,i)=>u+(q[i]-u)*(advance-at))),'#8b46bf',7);
+      }
+      ctx.globalAlpha=1;
+    }
+    ctx.restore();
+    const unit=Math.min(1,Math.max(.1,Math.floor((W*.22*r/k)*10)/10)),end=x+14+unit*k/r;
+    line([[x+14,y+h*k-14],[end,y+h*k-14]],'#fbfff1',2);
+    ctx.fillStyle='#fff';ctx.font='11px system-ui';ctx.textAlign='left';ctx.fillText(unit+' m',x+14,y+h*k-25);
+  }
+  function controls(){
+    const n=path().length;
+    el('play').disabled=n<2||!!pending||stale;el('back').disabled=el('play').disabled||advance<=0;
+    text('play',direction?'暂停演练':advance>0&&advance<n-1?'继续演练':'模拟前往');
+    text('progress',n>1?Math.round(100*advance/(n-1))+'%':'');
+    el('run').disabled=!!pending;el('refresh').disabled=!!pending;el('undo').disabled=!zones.length;
+    el('options').querySelectorAll('button').forEach((b,i)=>b.setAttribute('aria-pressed',i===sel));
+  }
+  function pause(){direction=0;controls();}
+  function select(i){sel=i;advance=0;pause();draw();}
+  function tick(now){
+    if(!direction)return;
+    advance=Math.max(0,Math.min(path().length-1,advance+direction*Math.min(.08,(now-clock)/1000)*1.25/ref.resolution));
+    clock=now;if(advance>=path().length-1||advance===0)pause();
+    draw();controls();if(direction)requestAnimationFrame(tick);
+  }
+  function play(sign){
+    if(direction){pause();return;}
+    if(sign>0&&advance>=path().length-1)advance=0;
+    direction=sign;clock=performance.now();requestAnimationFrame(tick);
+  }
+  el('play').onclick=()=>play(1);el('back').onclick=()=>{pause();play(-1);};
+  function abort(){
+    ++seq;pending?.abort();pending=null;pause();
+  }
+  function clear(){
+    abort();plan=null;stale=false;advance=0;el('options').replaceChildren();el('frame').hidden=true;
+    text('label','观察点');text('counts','等待分析');text('time','待分析');text('choice','未运行');
+    text('engine','模型复核');text('reason','点击「3090 分析」查看车头现场和建议。');text('frame-id','');controls();draw();
+  }
+  function render(p){
+    plan=p;setMap(p.snapshot);sel=Math.max(0,p.candidates.findIndex(c=>c.id===p.verdict?.choice));
+    text('time',p.plan_ms+' ms · 规划');
+    text('label',p.review?'遮挡轮廓复核':'边界观察点');
+    text('counts',p.groups+' 组待补边界 · '+(p.review?'仅复核轮廓':p.reachable_groups+' 组可见')+' · 起点中心间距 '+Math.round(p.start_clearance*100)+' cm');
+    for(const [i,c] of p.candidates.entries()){
+      const b=document.createElement('button'),id=document.createElement('em'),tip=document.createElement('small');
+      id.textContent=c.id;tip.textContent='可见 '+c.visible+' 格 · 最窄 '+Math.round(c.min_clearance*100)+' cm';
+      b.append(id,c.distance.toFixed(2)+' m',tip);b.onclick=()=>select(i);el('options').appendChild(b);
+    }
+    const msg=[p.virtual?'紫色为模拟起点，蓝色为实车。':'',p.simulation?'仅仿真，未通过 35 cm 预览余量。':'',p.review?'无法直接看到未知边界，只能复查遮挡面。':p.reason,!p.virtual&&!p.candidates.length?'可切换到建图原点模拟。':'',p.warning].filter(Boolean);
+    notice(msg.join(' ')||'路线只在已知空地内。间距从车体中心量到障碍或未知格，未扣除车身。',!!msg.length);
+    if(p.camera){el('frame').src='data:image/jpeg;base64,'+p.camera;el('frame').hidden=false;}
+    if(p.verdict){
+      const v=p.verdict;
+      text('engine',v.model.includes('8b')?'Qwen3-VL 8B · Q8':'Qwen3-VL 4B · Q4');
+      text('choice',v.choice==='hold'?'建议暂停':'建议演练 '+v.choice);
+      const risk={blocked:'前方受阻',uncertain:'看不清',person:'有人',none:'未见明显阻挡'}[v.risk];
+      text('reason','实车 · '+risk+'。'+v.scene.replace(/[。！]+$/,'')+'。'+(p.virtual?'原点演练 · ':'')+v.reason);
+      text('frame-id','观测 '+String(p.frame_id).slice(-7)+' · 推理 '+(v.latency_ms/1000).toFixed(2)+' s · 总计 '+(p.total_ms/1000).toFixed(2)+' s');
+    }
+    select(sel);
+  }
+  async function run(vision){
+    if(pending)return;
+    if(drifting&&!el('virtual').checked){
+      clear();notice('当前车位的建议已撤销。可勾选「从建图原点模拟」。',true);return;
+    }
+    clear();const id=seq,controller=new AbortController();pending=controller;controls();lastAttempt=Date.now();
+    notice(vision?'正在核对 SLAM、雷达和车头照片…':'正在检查可达空地和边界…');
+    const timeout=setTimeout(()=>controller.abort(),35000);
+    try{
+      const res=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',
+        body:JSON.stringify({vision,bounds,blocked:zones,virtual:el('virtual').checked,revision:mapData?.revision}),signal:controller.signal});
+      const p=await res.json();if(seq!==id)return;
+      if(!res.ok||p.preview_only!==true)throw Error(p.error||'无法读取候选路线');
+      stamp=Date.now();render(p);
+    }catch(e){
+      if(seq===id)notice(e.name==='AbortError'?'本次分析超时，已丢弃。':e instanceof TypeError?'未连接 Ubuntu-F 补图服务，原有建图功能仍可使用。':e.message,true);
+    }finally{clearTimeout(timeout);if(seq===id){pending=null;controls();}}
+  }
+  function mode(value){
+    tool=value;document.querySelectorAll('#explore [data-choose]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.choose===tool));
+    const marking=tool==='area'||tool==='block';cv.style.cursor=marking?'crosshair':'default';cv.style.touchAction=marking?'none':'pan-y';
+  }
+  document.querySelectorAll('#explore [data-choose]').forEach(b=>b.onclick=()=>{
+    mode(b.dataset.choose);pause();
+    if(tool==='all'||tool==='right'){
+      bounds=tool==='right'?[2,0,1000,1000]:null;abort();run(false);
+    }else notice('请在图内拖动，松开后重算。禁入框只约束预览，最多 12 个。');
+  });
+  function cursor(e){
+    const {k,x,y,w,h,o,r}=view,rect=cv.getBoundingClientRect();
+    return [o[0]+r*Math.max(0,Math.min(w,(e.clientX-rect.left-x)/k)),
+            o[1]+r*Math.max(0,Math.min(h,h-(e.clientY-rect.top-y)/k))];
+  }
+  cv.onpointerdown=e=>{
+    if(!view||!['area','block'].includes(tool)||!e.isPrimary)return;
+    cv.setPointerCapture(e.pointerId);corner=cursor(e);
+  };
+  cv.onpointermove=e=>{
+    if(!corner||!e.isPrimary)return;
+    const q=cursor(e);drag=[Math.min(corner[0],q[0]),Math.min(corner[1],q[1]),Math.max(corner[0],q[0]),Math.max(corner[1],q[1])];draw();
+  };
+  cv.onpointercancel=()=>{drag=corner=null;draw();};
+  cv.onpointerup=e=>{
+    if(!corner||!e.isPrimary)return;
+    const z=drag;corner=drag=null;
+    if(!z||Math.min(z[2]-z[0],z[3]-z[1])<ref.resolution*2){notice('请框选稍大的范围。',true);draw();return;}
+    if(tool==='block'){
+      if(zones.length>=12){notice('最多 12 个禁入框，请先撤销。',true);draw();return;}
+      zones.push(z);
+    }else bounds=z;
+    abort();mode(bounds?'selected':'all');run(false);
+  };
+  el('undo').onclick=()=>{zones.pop();abort();run(false);};
+  el('virtual').onchange=()=>{abort();run(false);};
+  el('run').onclick=()=>run(true);el('refresh').onclick=()=>run(false);
+  el('auto').onchange=()=>{if(el('auto').checked)run(true);else abort();};
+  el('stop').onclick=async()=>{
+    el('auto').checked=false;clear();notice('正在请求车端停止…',true);
+    try{
+      const r=await fetch('/follow',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"target":null}'});
+      if(!r.ok)throw Error();
+      notice('车端已受理停止请求，请确认车轮静止。');
+    }catch{notice('未收到停止确认，请立即在现场确认。',true);}
+  };
+  new ResizeObserver(draw).observe(cv);
+  // Compare map yaw against independent wheel odometry, including across the +/- pi seam.
+  function compareYaw(history,current){
+    const {at,odom,yaw}=current,angle=v=>Math.atan2(Math.sin(v),Math.cos(v));
+    if(history.length&&at-history[history.length-1].at>4500)history.length=0;
+    while(history.length&&at-history[0].at>30000)history.shift();
+    if(history.length){
+      const base=history[0].odom;
+      if(Math.hypot(base[0]-odom[0],base[1]-odom[1])>.01||Math.abs(angle(base[2]-odom[2]))>.01)history.length=0;
+    }
+    history.push(current);
+    const anchor=history[0],duration=(at-anchor.at)/1000;
+    const change=Math.abs(angle(yaw-anchor.yaw-odom[2]+anchor.odom[2]))*180/Math.PI;
+    return {duration,change};
+  }
+  async function checkHeading(){
+    if(checking)return;
+    if(document.hidden||!activeSession||Date.now()-lastFix>1200){samples=[];return;}
+    checking=true;
+    const id=activeSession;
+    try{
+      const res=await fetch('/status',{cache:'no-store',signal:AbortSignal.timeout(1600)});
+      const s=await res.json(),a=s.actuator,o=a.odometry,fix=scanData?.mapping?.pose;
+      if(!res.ok||id!==activeSession||!fix||!o.pose||o.age_s>.6||scanData.scan_age>.45||
+         [o,a.sent].some(v=>Math.abs(v.forward_mps)>.001||Math.abs(v.turn_rad_s)>.001)){
+        samples=[];return;
+      }
+      const r=compareYaw(samples,{at:Date.now(),odom:o.pose,yaw:fix[2]});
+      if(r.duration>=12&&r.change>=1.5){
+        if(!drifting&&!el('virtual').checked){
+          clear();notice('当前车位的建议已撤销。可切换到建图原点模拟。',true);
+        }
+        drifting=true;el('drift').hidden=false;
+        text('drift','停车 '+Math.round(r.duration)+' 秒内，地图朝向相对里程计偏移了 '+r.change.toFixed(1)+'°。请复核定位。');
+      }else if(drifting&&r.duration>=20&&r.change<.8){
+        drifting=false;el('drift').hidden=true;
+        if(!el('virtual').checked)notice('朝向已趋于稳定，可以重新分析。');
+      }
+    }catch{samples=[];}finally{checking=false;}
+  }
+  function watch(){
+    if(document.hidden)return;
+    const now=Date.now(),session=mapData?.revision?.split('-(')[0];
+    if(!mapData){
+      if(plan||pending)clear();
+      notice('等待读取地图，已有选区将在同一会话内保留。');return;
+    }
+    if(session!==activeSession){
+      activeSession=session;zones=[];bounds=null;mode('all');clear();initialized=false;
+      samples=[];drifting=false;el('drift').hidden=true;
+      ref=bitmap=view=null;ctx.clearRect(0,0,cv.width,cv.height);el('empty').hidden=false;
+    }
+    if(!mapData||mapData.mode!=='mapping'){
+      if(plan||pending)clear();
+      if(mapData&&ref!==mapData)setMap(mapData);
+      notice('请先启动或继续二维 SLAM。');return;
+    }
+    if(!ref||(!plan&&!pending&&ref.image!==mapData.image))setMap(mapData);
+    const fix=scanData?.mapping?.pose;
+    if(fix&&scanData.scan_age<.45&&scanData.stamp!==watch.last){lastFix=now;watch.last=scanData.stamp;}
+    if(!initialized&&now-lastFix<1200){initialized=true;run(false);return;}
+    if(plan&&!stale&&!pending&&now-stamp>1000){
+      const p=plan.live_pose;
+      if(now-lastFix>1800||mapData.image!==plan.snapshot.image||mapData.revision!==plan.snapshot.revision||
+         (fix&&(Math.hypot(p[0]-fix[0],p[1]-fix[1])>.08||Math.cos(p[2]-fix[2])<Math.cos(.15)))){
+        stale=true;pause();draw();notice('地图、雷达或车身位置已变化。上次预览已过期。',true);
+        text('choice','已过期');nextTry=now+1500;
+      }
+    }
+    if(el('auto').checked&&(!drifting||el('virtual').checked)&&!pending&&(stale||!plan)&&now-lastFix<1200&&now>nextTry&&now-lastAttempt>10000)run(true);
+  }
+  setInterval(watch,650);setInterval(checkHeading,2000);
+  window.addEventListener('pagehide',()=>{abort();el('auto').checked=false;});
+});
+</script>

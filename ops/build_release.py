@@ -28,6 +28,7 @@ RELEASE_FILES.update({
     'web/templates/follow.html': 'templates/follow.html',
     'web/templates/room.html': 'templates/room.html',
     'web/templates/lab_mapper.html': 'templates/lab_mapper.html',
+    'web/templates/expedition.html': 'templates/expedition.html',
     'web/templates/teleop.html': 'templates/teleop.html',
 })
 for name in (

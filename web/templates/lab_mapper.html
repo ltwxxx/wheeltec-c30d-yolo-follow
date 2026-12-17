@@ -21,7 +21,7 @@
   <header><div><strong>WHEELTEC · C30D</strong><a href="/">返回小车控制台</a></div></header>
   <main>
     <div class="intro">
-      <div><h1>实验室空间采集</h1><p class="subtitle">相机、二维激光扫描与 SLAM 环境预览</p></div>
+      <div><h1>实验室建图</h1><p class="subtitle">SLAM 地图 · 观察点规划 · MuJoCo 场景导出</p></div>
       <span class="meta" id="map-meta">等待地图</span>
     </div>
     <section class="toolbar" aria-label="建图与导出">
@@ -33,6 +33,7 @@
       <button class="primary" id="export">导出 MuJoCo MJCF</button>
     </section>
     <p class="status" id="status" role="status" aria-live="polite">等待连接车端传感器和地图服务。</p>
+    {% include 'expedition.html' %}
     <div class="panels">
       <section class="panel">
         <div class="panel-head"><h2>前视相机</h2><span class="pill" id="camera-state">等待图像</span></div>
@@ -145,8 +146,10 @@
         mapData=await api('map');
         const modeLabel=mapData.mode==='mapping'?'SLAM 建图':mapData.mode==='localize'?'已载入地图':mapData.mode;
         by('map-meta').textContent=`${mapData.width} × ${mapData.height} 格 · ${Number(mapData.resolution).toFixed(3)} m/格 · ${modeLabel}`;
-        await refreshModel();status(mapData.mode==='mapping'?'SLAM 地图已更新。车辆需要通过现有人工方式移动采集。':'已读取当前 SLAM 地图。','good');
-      }catch(error){modelData=null;drawModel();by('map-meta').textContent='等待地图';by('model-state').textContent='等待地图';status(error.message,'warn');}
+        status(mapData.mode==='mapping'?'SLAM 地图已更新。演练只在地图上展示路线。':'已读取当前 SLAM 地图。','good');
+      }catch(error){mapData=null;modelData=null;drawModel();by('map-meta').textContent='等待地图';by('model-state').textContent='等待地图';status(error.message,'warn');return;}
+      try{await refreshModel();}
+      catch(error){modelData=null;drawModel();by('model-state').textContent='等待三维模型';}
     }
     async function pollScan(){
       try{
@@ -175,7 +178,16 @@
       catch(error){status(error.message,'bad');}
       finally{busy=false;by('start').disabled=by('stop').disabled=false;}
     }
-    by('start').addEventListener('click',()=>postAction('start','SLAM 已启动；移动小车采集环境后刷新地图。'));
+    by('start').addEventListener('click',async()=>{
+      try{
+        const res=await fetch('/room/state',{cache:'no-store'});
+        if(!res.ok)throw Error('未能确认当前建图状态');
+        if((await res.json()).mode==='mapping'){
+          await refreshMap();status('已接入正在运行的 SLAM，会话和地图保持不变。','good');return;
+        }
+        await postAction('start','SLAM 已启动。');
+      }catch(e){status(e.message,'warn');}
+    });
     by('stop').addEventListener('click',()=>postAction('stop','SLAM 已停止。结束采集前请先导出当前场景。'));
     by('refresh').addEventListener('click',refreshMap);
     by('export').addEventListener('click',async()=>{

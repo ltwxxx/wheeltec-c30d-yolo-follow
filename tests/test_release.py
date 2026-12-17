@@ -102,6 +102,8 @@ assert b'href="/lab"' in response.data
 lab = app.test_client().get('/lab')
 assert lab.status_code == 200
 assert 'MuJoCo MJCF' in lab.get_data(as_text=True)
+assert 'AI 补图演练' in lab.get_data(as_text=True)
+assert b'http://127.0.0.1:8771/plan' in lab.data
 assert b'id="object-detect"' in response.data
 assert b'href="/teleop"' in response.data
 teleop = app.test_client().get('/teleop').data

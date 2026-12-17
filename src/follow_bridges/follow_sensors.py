@@ -286,6 +286,30 @@ class Sensors(Node):
                 queue.append((next_frame, result))
         return None
 
+    def scan_mapping(self, message):
+        """Match the base and scan plane to this scan. A missing TF only disables map overlays."""
+        def lookup(child):
+            return self.transform_between(
+                "map", child, max_age_s=.45, sample_stamp_ns=stamp_ns(message),
+                max_stamp_gap_s=.45,
+            )
+
+        try:
+            base = lookup("base_footprint")
+            laser = lookup(message.header.frame_id)
+            if base is None or laser is None:
+                return None
+            forward = rotation_matrix(base.rotation)[:, 0]
+            pose = [base.translation.x, base.translation.y, math.atan2(forward[1], forward[0])]
+            # Keep both axes, since the laser can be mounted upside down.
+            axes = rotation_matrix(laser.rotation)[:2, :2]
+            origin = [laser.translation.x, laser.translation.y]
+            if not np.isfinite(pose + origin).all() or abs(np.linalg.det(axes)) < .95:
+                return None
+            return {"pose": pose, "laser_xy": origin, "axes": axes.tolist()}
+        except (TypeError, ValueError, ArithmeticError):
+            return None
+
     def scan_status(self):
         with self.lock:
             scan = self.scan
@@ -293,6 +317,7 @@ class Sensors(Node):
             return {"scan_age": None, "closest": None}
         at, closest, message = scan
         return {
+            "mapping": self.scan_mapping(message),
             "scan_age": time.monotonic() - at,
             "closest": closest,
             "stamp": stamp_ns(message),

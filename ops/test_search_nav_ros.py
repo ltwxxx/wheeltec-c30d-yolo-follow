@@ -1,5 +1,8 @@
 """Exercise the installed Nav2 planner with a synthetic room. Run inside the robot ROS container."""
 
+import argparse
+import base64
+import json
 import math
 import os
 import sys
@@ -38,6 +41,7 @@ class Scene(Node):
         self.static.sendTransform(self.transform('base_footprint', 'laser', 0, 0))
         self.laser = self.create_publisher(LaserScan, '/scan', 5)
         self.grid = None
+        self.start = [1., 2., 0.]
         self.create_timer(0.08, self.tick)
 
     def transform(self, parent, child, x, y):
@@ -68,10 +72,10 @@ class Scene(Node):
     def set_grid(self, g):
         self.ranges = []
         for i in range(180):
-            a = -math.pi + i * math.tau / 180
+            a = self.start[2] - math.pi + i * math.tau / 180
             dist = 0.05
             while dist < 8:
-                x, y = g.cell((1 + dist * math.cos(a), 2 + dist * math.sin(a)))
+                x, y = g.cell((self.start[0] + dist * math.cos(a), self.start[1] + dist * math.sin(a)))
                 if not (0 <= x < g.cells.shape[1] and 0 <= y < g.cells.shape[0]) or g.cells[y, x] != 0:
                     break
                 dist += 0.04
@@ -79,7 +83,29 @@ class Scene(Node):
         self.grid = g
 
 
+def replay_snapshot(path):
+    """Independently check the chosen endpoint against the static SLAM snapshot."""
+    import cv2
+
+    review = json.loads(path.read_bytes())
+    if review.get('preview_only') is not True or not review.get('virtual'):
+        raise ValueError('Expected a virtual-origin preview')
+    choice = review['verdict']['choice']
+    candidate = next(c for c in review['candidates'] if c['id'] == choice)
+    snapshot = review['snapshot']
+    png = np.frombuffer(base64.b64decode(snapshot['image'], validate=True), np.uint8)
+    grid = np.flipud(cv2.imdecode(png, cv2.IMREAD_GRAYSCALE))
+    if grid.shape != (snapshot['height'], snapshot['width']):
+        raise ValueError('Unexpected map dimensions')
+    cells = np.where(grid == 254, 0, np.where(grid == 0, 100, -1)).astype(np.int8)
+    room = RoomGrid(cells, snapshot['resolution'], snapshot['origin'])
+    return room, review['pose'], candidate['xy']
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--preview', type=Path)
+    args = parser.parse_args()
     rclpy.init()
     nav.ROOT = Path(tempfile.mkdtemp(prefix='wheeltec-isolated-nav-'))
     room = nav.RoomNode()
@@ -93,12 +119,16 @@ def main():
     spin.start()
     try:
         assert not scene.count_publishers('/cmd_vel')
-        for sealed in (False, True):
-            cells = np.zeros((90, 110), np.int8)
-            cells[[0, -1], :] = 100
-            cells[:, [0, -1]] = 100
-            cells[(0 if sealed else 22) : (90 if sealed else 56), 45:51] = 100
-            g = RoomGrid(cells, 0.05, [0.0, 0.0, 0.0])
+        for sealed in ((False,) if args.preview else (False, True)):
+            if args.preview:
+                g, scene.start, goal = replay_snapshot(args.preview)
+            else:
+                cells = np.zeros((90, 110), np.int8)
+                cells[[0, -1], :] = 100
+                cells[:, [0, -1]] = 100
+                cells[(0 if sealed else 22) : (90 if sealed else 56), 45:51] = 100
+                g = RoomGrid(cells, 0.05, [0.0, 0.0, 0.0])
+                goal = [4.1, 2.0]
             scene.set_grid(g)
             with room.lock:
                 room.mode, room.grid, room.revision = 'mapping', g, 'fixture'
@@ -112,7 +142,7 @@ def main():
             )
             # Lifecycle initialization can lag topic discovery.
             for _ in range(9):
-                room.dispatch('/initial', {'pose': [1.0, 2.0, 0.0]})
+                room.dispatch('/initial', {'pose': scene.start})
                 try:
                     wait(lambda: room.ready_pose() is not None, 3, 'initial pose')
                     break
@@ -120,14 +150,19 @@ def main():
                     pass
             wait(lambda: room.ready_pose() is not None, 4, 'map to base transform')
             time.sleep(2)
-            path = room.plan([4.1, 2.0])['path']
-            if sealed:
+            path = room.plan(goal)['path']
+            if args.preview:
+                assert path and math.dist(path[-1], goal) < .1, (goal, path[-1:])
+                assert all(g.safe(g.cell(xy)) for xy in path)
+                print('start', scene.start, 'goal', goal, 'end', path[-1], 'length_m',
+                      round(sum(math.dist(a, b) for a, b in zip(path, path[1:])), 3), flush=True)
+            elif sealed:
                 assert not path, path
             else:
                 assert len(path) > 10 and any(y < 1.05 or y > 2.8 for x, y in path), path
                 assert all(g.safe(g.cell(xy)) for xy in path)
             print(
-                'closed' if sealed else 'detour',
+                'preview' if args.preview else ('closed' if sealed else 'detour'),
                 'path_points',
                 len(path),
                 'cmd_vel_publishers',
