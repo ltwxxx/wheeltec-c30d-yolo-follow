@@ -325,6 +325,33 @@ def viewer(monkeypatch, tmp_path):
     return viewer
 
 
+@pytest.mark.parametrize('hazard', ['person', 'stale', 'inference', 'disabled'])
+def test_passage_blocks_people_and_requires_fresh_perception(viewer, hazard):
+    viewer.state.update(enabled=True, inference_error=False)
+    viewer.observation_time = 10.
+    viewer.control_link.update(health_at=10., bridge_time=10.,
+                               odometry=dict(age_s=.01, forward_mps=0., pose=[0., 0., 0.]))
+    p = viewer.passage
+    p.beat('gpu', 10.)
+    p.start('通行', True, 10.)
+    p.frame = dict(captured_at=10., scan_at=10., sectors={
+        s: dict(clearance_m=.09, covered_bins=18) for s in ('front', 'left', 'right', 'rear')})
+    p.action, p.until = 'forward', 10.6
+    viewer.plan_tick(10.02)
+    assert viewer.pending_command[-2:] == (.04, 0.)
+    if hazard == 'person':
+        viewer.observations.update(scene(10.)[0])
+    elif hazard == 'stale':
+        viewer.observation_time = 9.
+    elif hazard == 'inference':
+        viewer.state['inference_error'] = True
+    else:
+        viewer.state['enabled'] = False
+    viewer.plan_tick(10.04)
+    assert p.action == 'stop' and viewer.pending_command[-2:] == (0., 0.)
+    assert '人' in p.reason
+
+
 def test_object_snapshot_uses_same_frame_and_leaves_control_idle(viewer):
     import base64
     from io import BytesIO

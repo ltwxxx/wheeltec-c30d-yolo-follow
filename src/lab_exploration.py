@@ -11,12 +11,11 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra
 from scipy.spatial import cKDTree
 
-from room_grid import RoomGrid
+from room_grid import AUTO_CLEARANCE_M, BODY_RADIUS_M, RoomGrid, required_spacing, route_gap
 
 
-# Distances are measured from grid cell centers, not from the bumper.
-PADDING_M = .35
-SIM_RADIUS_M = .24  # RoomGrid.safe, for inspecting hypothetical routes only.
+# Prefer wide lanes, but allow a narrower route when it retains the full body margin.
+PREFERRED_SPACING_M = .35
 VIEW_M = 2.5
 MAX_CELLS = 400_000
 MAX_RAYS = 2_000_000
@@ -72,7 +71,7 @@ def _routes(allowed, clear, res, start):
     index = np.full((h, w), -1, dtype=np.int32)
     cells = np.argwhere(allowed)
     index[allowed] = np.arange(len(cells))
-    cost = 1 + 2.5 * np.exp(-np.maximum(0, clear - PADDING_M) / .14)
+    cost = 1 + 2.5 * np.exp(-np.maximum(0, clear - PREFERRED_SPACING_M) / .14)
     sources, dests, weights = [], [], []
     for dy, dx in ((1, 0), (0, 1), (1, 1), (1, -1)):
         y, x = cells.T
@@ -126,7 +125,15 @@ def _bounds(grid, bounds):
     return ((y >= y0) & (y <= y1))[:, None] & ((x >= x0) & (x <= x1))
 
 
-def plan(grid, pose, hits=None, bounds=None, blocked=(), *, simulation=False, review=False):
+def clearance_field(grid, free, pose):
+    spacing = ndimage.distance_transform_edt(np.pad(free, 1))[1:-1, 1:-1] * grid.res
+    # The first segment also has to cover the offset to the real start pose.
+    x, y = grid.cell(pose)
+    spacing[y, x] -= math.dist(grid.world((x, y)), pose[:2])
+    return spacing
+
+
+def plan(grid, pose, hits=None, bounds=None, blocked=(), *, review=False):
     """Return paths to viewpoints. Never treat unknown cells, even inside the ROI, as drivable."""
     if grid.cells.size > MAX_CELLS or len(pose) != 3 or not np.isfinite(pose).all():
         raise ValueError('地图或车身位姿异常')
@@ -141,9 +148,9 @@ def plan(grid, pose, hits=None, bounds=None, blocked=(), *, simulation=False, re
         raise ValueError('禁入框数量超限')
     for box in blocked:
         free &= ~_bounds(grid, box)
-    clear = ndimage.distance_transform_edt(np.pad(free, 1))[1:-1, 1:-1] * res
-    radius = SIM_RADIUS_M if simulation else PADDING_M
-    allowed = clear >= radius
+    clear = clearance_field(grid, free, pose)
+    radius = required_spacing(res)
+    allowed = clear > radius
     border = (grid.cells < 0) & ndimage.binary_dilation(free) & _bounds(grid, bounds)
     labels, _ = ndimage.label(border, structure=np.ones((3, 3)))
     sizes = np.bincount(labels.ravel())
@@ -151,7 +158,10 @@ def plan(grid, pose, hits=None, bounds=None, blocked=(), *, simulation=False, re
     groups = groups[groups != 0]
     edge = np.argwhere(np.isin(labels, groups))
     result = dict(pose=list(pose), groups=len(groups), reachable_groups=0, padding_m=radius,
-                  start_clearance=round(float(clear[start]), 3), review=review, simulation=simulation,
+                  body_radius_m=BODY_RADIUS_M, auto_clearance_m=AUTO_CLEARANCE_M,
+                  start_clearance=round(float(clear[start]), 3),
+                  start_gap_m=math.floor(route_gap(clear[start], res) * 1000) / 1000,
+                  review=review, simulation=False,
                   edges=edge[:, ::-1].tolist(), candidates=[], reason='')
     if not len(edge):
         result['reason'] = '所选范围没有连续的待补边界'
@@ -211,28 +221,30 @@ def plan(grid, pose, hits=None, bounds=None, blocked=(), *, simulation=False, re
             path.append(cells[idx])
             idx = parent[idx]
         route = np.asarray(path[::-1])
+        spacing = clear[tuple(route.T)]
         delta = aim - goal
         result['candidates'].append(dict(
             id='ABC'[len(result['candidates'])], cell=goal[::-1].tolist(), aim=aim[::-1].tolist(),
             xy=[round(v, 3) for v in grid.world(goal[::-1])], yaw=round(math.atan2(*delta), 4),
             path=route[:, ::-1].tolist(), visible=len(section),
-            tight=np.flatnonzero(clear[tuple(route.T)] < PADDING_M).tolist(),
+            tight=np.flatnonzero(spacing < PREFERRED_SPACING_M).tolist(),
             distance=round(float(np.linalg.norm(np.diff(route, axis=0), axis=1).sum() * res), 2),
-            min_clearance=round(float(clear[tuple(route.T)].min()), 3),
+            min_clearance=round(float(spacing.min()), 3),
+            min_gap_m=math.floor(route_gap(spacing.min(), res) * 1000) / 1000,
         ))
         if len(result['candidates']) == 3:
             break
+    result['simulation'] = any(c['tight'] for c in result['candidates'])
     return result
 
 
 def propose(grid, pose, hits=None, bounds=None, blocked=()):
-    """Keep the strict verdict even if a hypothetical alternative can be displayed."""
+    """Review occluding surfaces without ever shrinking the clearance requirement."""
     original = plan(grid, pose, hits, bounds, blocked)
     if original['candidates'] or not original['groups']:
         return original
-    for simulation, review in ((False, True), (True, False), (True, True)):
-        alternative = plan(grid, pose, hits, bounds, blocked, simulation=simulation, review=review)
-        if alternative['candidates']:
-            alternative['reason'] = original['reason']
-            return alternative
+    alternative = plan(grid, pose, hits, bounds, blocked, review=True)
+    if alternative['candidates']:
+        alternative['reason'] = original['reason']
+        return alternative
     return original

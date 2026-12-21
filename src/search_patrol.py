@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from follow_settings import SETTINGS
-from multimodal import clearance_reason
+from multimodal import AUTO_FORWARD_MPS, automatic_limit
 from object_search import overlap
 from room_grid import Coverage, RoomGrid
 
@@ -216,15 +216,18 @@ class Patrol:
     def status(self):
         return dict(stage=self.stage, reason=self.reason, coverage=self.cover.report())
 
-    def drive(self, v, w, frame, pose):
+    def drive(self, v, w, frame, pose, now, measured):
         grid = self.cover.grid
         ahead = (pose[0] + math.cos(pose[2]) * 0.12, pose[1] + math.sin(pose[2]) * 0.12)
-        if not grid.safe(grid.cell(pose)) or (v and not grid.safe(grid.cell(ahead))):
+        if not grid.safe_segment(pose, ahead if v else pose):
             return self.note('边界或禁入区，停车')
         direction = 'forward' if v else 'left' if w > 0 else 'right'
-        veto = clearance_reason(direction, frame.get('sectors'))
+        limit, veto = automatic_limit(direction, frame.get('sectors'), now - frame['scan_at'], measured)
         if veto:
             return self.note(veto)
+        if v > limit:
+            self.reason = '窄道减速'
+            return limit, w
         self.reason = '沿规划路径前进' if v else '原地对准'
         return v, w
 
@@ -244,7 +247,7 @@ class Patrol:
         self.progress_pose = None
         self.wait_since = None
 
-    def navigate(self, now, pose, frame):
+    def navigate(self, now, pose, frame, measured):
         if (
             self.progress_pose is None
             or math.dist(self.progress_pose[:2], pose[:2]) > 0.06
@@ -305,8 +308,8 @@ class Patrol:
         dx, dy = look[0] - pose[0], look[1] - pose[1]
         error = turn_error(math.atan2(dy, dx), pose[2])
         if abs(error) > 0.12:
-            return self.drive(0.0, math.copysign(0.10, error), frame, pose)
-        return self.drive(0.04, 0.0, frame, pose)
+            return self.drive(0.0, math.copysign(0.10, error), frame, pose, now, measured)
+        return self.drive(AUTO_FORWARD_MPS, 0.0, frame, pose, now, measured)
 
     def velocity(self, now, search, frame, sensors, health, person):
         pose = self.nav.pose
@@ -316,10 +319,10 @@ class Patrol:
             or now - self.nav.pose_at > 0.45
             or not health.get('ready')
             or not health.get('available_forward_mps')
-            or odom.get('age_s', 1) > 0.2
+            or not 0 <= odom.get('age_s', 1) <= 0.2
             or not frame
-            or now - frame['scan_at'] > 0.25
-            or now - frame['captured_at'] > 0.35
+            or not 0 <= now - frame['scan_at'] <= 0.25
+            or not 0 <= now - frame['captured_at'] <= 0.35
         ):
             self.final_until = 0.0
             self.wait_since = None
@@ -334,12 +337,13 @@ class Patrol:
             return self.note('前方有人，停车等待')
         if self.stage in ('done', 'blocked'):
             return 0.0, 0.0
+        measured = odom.get('forward_mps')
         if self.stage in ('travel', 'standoff'):
-            return self.navigate(now, pose, frame)
+            return self.navigate(now, pose, frame, measured)
         if self.stage == 'turn':
             error = turn_error(self.heading, pose[2])
             if abs(error) > 0.035:
-                return self.drive(0.0, math.copysign(0.10, error), frame, pose)
+                return self.drive(0.0, math.copysign(0.10, error), frame, pose, now, measured)
             self.stage = 'approach' if self.target_world else 'scan'
             search.anchor = search.previous_distance = None
             self.wait_since = None
@@ -357,8 +361,7 @@ class Patrol:
             ahead = (pose[0] + math.cos(pose[2]) * 0.06, pose[1] + math.sin(pose[2]) * 0.06)
             if (
                 math.dist(pose[:2], self.source_pose[:2]) < 0.02
-                and self.cover.grid.safe(self.cover.grid.cell(ahead))
-                and self.cover.grid.safe(self.cover.grid.cell(pose))
+                and self.cover.grid.safe_segment(pose, ahead)
                 and terminal_clearance(frame, sensors, self.final_box, self.final_dist, 0.035, now)
             ):
                 return 0.035, 0.0

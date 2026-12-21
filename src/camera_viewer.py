@@ -207,12 +207,17 @@ def supervised_brake_step(mark, speed=TRIAL_SPEED_MPS):
             raise
 
 
+def person_block(now):
+    if not state['enabled'] or state.get('inference_error', True) or not 0 <= now - observation_time <= FRAME_TIMEOUT:
+        return '等待新的人物识别结果'
+    return '画面有人，停车等待' if observations else ''
+
+
 def brake_trial_block(now, speed):
     f = passage.frame or {}
-    if not state['enabled'] or state.get('inference_error', True) or now - observation_time > FRAME_TIMEOUT:
-        return '等待新的人物识别结果'
-    if observations:
-        return '画面有人，暂停短测'
+    reason = person_block(now)
+    if reason:
+        return reason
     if now - f.get('captured_at', 0) > .35 or now - f.get('scan_at', 0) > .25:
         return '相机或雷达观测过期'
     return trial_clearance_reason(f, now, speed)
@@ -279,14 +284,18 @@ def plan_tick(now):
                             passage.stop(now, result)
                             start_generation += 1
                     elif patrol and search.active(passage.id) and passage.execute and now-passage.heartbeat <= passage.link_timeout:
-                        person = bool(observations) or state.get('inference_error', True) or now-observation_time > FRAME_TIMEOUT
-                        forward, turn = patrol.velocity(now,search,passage.frame,latest_search_sensors,health,person)
+                        forward, turn = patrol.velocity(now, search, passage.frame, latest_search_sensors, health,
+                                                        bool(person_block(now)))
                         if patrol.stage in ('done','blocked'):
                             completed_patrol=dict(patrol.status(), query=search.query, distance_m=search.distance)
                             passage.stop(now,patrol.reason)
                             start_generation+=1
                             forward=turn=0.
                     else:
+                        if passage.execute and passage.action != 'stop':
+                            reason = person_block(now)
+                            if reason:
+                                passage.finish_step(now, reason)
                         forward, turn = passage.velocity(now, health)
                 except Exception:
                     passage.stop(now, '多模态控制计算异常')

@@ -10,7 +10,7 @@ import pytest
 
 import exploration_service as service
 from lab_exploration import _routes, _visible, decode_grid, plan, propose, scan_overlay
-from room_grid import RoomGrid
+from room_grid import RoomGrid, required_spacing, route_gap
 from runtime_paths import TEMPLATES_DIR
 
 
@@ -35,8 +35,10 @@ def test_candidates_stay_in_known_space_and_avoid_blocked_rectangles():
     blocked = [[.4, -.4, .7, .4]]
     result = plan(grid, [0., 0., 0.], blocked=blocked)
     assert 1 <= len(result['candidates']) <= 3 and result['reachable_groups'] == 1
+    assert not result['candidates'][0]['tight']  # Prefer the open route.
     for c in result['candidates']:
-        assert not c['tight'] and c['min_clearance'] >= .35 and c['distance'] > 0
+        assert c['min_gap_m'] >= .05 and c['distance'] > 0
+        assert bool(c['tight']) == (c['min_clearance'] < .35)
         assert c['path'][0] == list(grid.cell([0, 0])) and c['cell'] == c['path'][-1]
         assert grid.cells[tuple(c['aim'][::-1])] == -1
         for x, y in c['path']:
@@ -80,10 +82,50 @@ def test_live_hits_block_path_and_conservative_margin_is_preserved():
     hits[:] = False
     hits[20, 14] = True
     assert not plan(grid, [0, 0, 0], hits)['candidates']
-    alt = propose(grid, [0, 0, 0], hits)
-    assert alt['simulation'] and alt['reason'] and alt['candidates'][0]['tight']
+    # The unsnapped start is closer to this return. No fallback below 5 cm.
+    assert not propose(grid, [0, 0, 0], hits)['candidates']
+    centered = [*grid.world((20, 20)), 0.]
+    alt = propose(grid, centered, hits)
+    assert alt['simulation'] and alt['candidates'][0]['tight']
+    assert .05 < alt['start_gap_m'] < .10 and alt['auto_clearance_m'] == .05
     hits[20, 20] = True
     assert not propose(grid, [0, 0, 0], hits)['candidates']
+
+
+@pytest.mark.parametrize('res', [.01, .025, .05, .10])
+def test_route_bound_covers_obstacle_corner_and_half_diagonal_between_samples(res):
+    spacing = required_spacing(res)
+    assert spacing > .25 + res / math.sqrt(2)
+    assert route_gap(spacing, res) == pytest.approx(.05)
+    assert route_gap(spacing - .001, res) < .05
+
+
+def test_narrow_lane_keeps_five_cm_even_in_fallback_previews():
+    cells = np.zeros((13, 120), np.int8)
+    cells[[0, -1], :] = 100
+    cells[1:-1, 110:] = -1
+    grid = RoomGrid(cells, .05, [0., 0., 0.])
+    pose = [*grid.world((10, 6)), 0.]
+    result = propose(grid, pose)
+    assert result['candidates'] and result['padding_m'] < .30
+    for c in result['candidates']:
+        assert c['tight'] and c['distance'] > 2
+        assert .05 <= c['min_gap_m'] <= .075 and c['min_clearance'] < .35
+    # One side protrudes by a cell, leaving only 50 cm between the walls.
+    hits = np.zeros_like(cells, bool)
+    hits[1, 30:35] = True
+    assert not propose(grid, pose, hits)['candidates']
+
+
+def test_patrol_sweep_checks_between_poses_unknowns_and_map_edges():
+    cells = np.zeros((42, 60), np.int8)
+    cells[20, 30] = -1
+    grid = RoomGrid(cells, .05, [0., 0., 0.])
+    start, end = grid.world((18, 25)), grid.world((42, 25))
+    assert grid.safe_segment(start, start) and grid.safe_segment(end, end)
+    assert not grid.safe_segment(start, end)
+    assert grid.safe_segment(grid.world((18, 26)), grid.world((42, 26)))
+    assert not grid.safe_segment((.24, .8), (.5, .8))
 
 
 def test_decode_scan_rejects_stale_missing_tf_and_inconsistent_grid():

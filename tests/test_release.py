@@ -103,6 +103,17 @@ lab = app.test_client().get('/lab')
 assert lab.status_code == 200
 assert 'MuJoCo MJCF' in lab.get_data(as_text=True)
 assert 'AI 补图演练' in lab.get_data(as_text=True)
+assert 'start_gap_m' in lab.get_data(as_text=True)
+assert b'id="auto-clearance"' in response.data
+from multimodal import Passage
+from room_grid import BODY_RADIUS_M
+from follow_bridges.lidar_geometry import sector_clearances
+from types import SimpleNamespace as Obj
+tf = Obj(rotation=Obj(x=0., y=0., z=0., w=1.), translation=Obj(x=0., y=0., z=0.))
+scan = Obj(ranges=[.25], angle_min=0., angle_increment=.01, range_min=.02, range_max=12.)
+gap = sector_clearances(scan, tf)['front']['clearance_m']
+assert gap == Passage().status(1.)['auto_clearance_m'] == .05
+assert BODY_RADIUS_M + gap == .25
 assert b'http://127.0.0.1:8771/plan' in lab.data
 assert b'id="object-detect"' in response.data
 assert b'href="/teleop"' in response.data

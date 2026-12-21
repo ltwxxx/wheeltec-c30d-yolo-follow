@@ -22,7 +22,7 @@
       </div>
       <div class="xp-key">
         <span style="--swatch:#fead43">待补边界</span><span style="--swatch:#59dabe">候选路线</span>
-        <span style="--swatch:#ff796c">中心间距不足 35 cm</span><span style="--swatch:#73baff">实时回波</span>
+        <span style="--swatch:#ff796c">窄道减速段</span><span style="--swatch:#73baff">实时回波</span>
       </div>
     </div>
     <aside class="xp-results">
@@ -198,16 +198,19 @@ document.addEventListener('DOMContentLoaded',()=>{
   }
   function render(p){
     plan=p;setMap(p.snapshot);sel=Math.max(0,p.candidates.findIndex(c=>c.id===p.verdict?.choice));
+    const cm=m=>(m*100).toFixed(1).replace(/\.0$/,'')+' cm';
+    const gap=m=>Number.isFinite(m)?(m<0?'保护圈内有占用或未知格':cm(m)):'待更新';
     text('time',p.plan_ms+' ms · 规划');
     text('label',p.review?'遮挡轮廓复核':'边界观察点');
-    text('counts',p.groups+' 组待补边界 · '+(p.review?'仅复核轮廓':p.reachable_groups+' 组可见')+' · 起点中心间距 '+Math.round(p.start_clearance*100)+' cm');
+    text('counts',p.groups+' 组待补边界 · '+(p.review?'仅复核轮廓':p.reachable_groups+' 组可见')+' · 起点净距 '+gap(p.start_gap_m));
     for(const [i,c] of p.candidates.entries()){
       const b=document.createElement('button'),id=document.createElement('em'),tip=document.createElement('small');
-      id.textContent=c.id;tip.textContent='可见 '+c.visible+' 格 · 最窄 '+Math.round(c.min_clearance*100)+' cm';
+      id.textContent=c.id;tip.textContent='可见 '+c.visible+' 格 · 最小净距 '+gap(c.min_gap_m);
       b.append(id,c.distance.toFixed(2)+' m',tip);b.onclick=()=>select(i);el('options').appendChild(b);
     }
-    const msg=[p.virtual?'紫色为模拟起点，蓝色为实车。':'',p.simulation?'仅仿真，未通过 35 cm 预览余量。':'',p.review?'无法直接看到未知边界，只能复查遮挡面。':p.reason,!p.virtual&&!p.candidates.length?'可切换到建图原点模拟。':'',p.warning].filter(Boolean);
-    notice(msg.join(' ')||'路线只在已知空地内。间距从车体中心量到障碍或未知格，未扣除车身。',!!msg.length);
+    const msg=[p.virtual?'紫色为模拟起点，蓝色为实车。':'',p.simulation?'红色为较窄路段。':'',p.review?'无法直接看到未知边界，只能复查遮挡面。':p.reason,!p.virtual&&!p.candidates.length?'可切换到建图原点模拟。':'',p.warning].filter(Boolean);
+    const margin=Number.isFinite(p.auto_clearance_m)?'按半径 '+cm(p.body_radius_m)+' 的保护圈外保留 '+cm(p.auto_clearance_m)+'，已计入栅格误差。':'等待补图服务更新净距。';
+    notice([margin,...msg].join(' '),!!msg.length);
     if(p.camera){el('frame').src='data:image/jpeg;base64,'+p.camera;el('frame').hidden=false;}
     if(p.verdict){
       const v=p.verdict;

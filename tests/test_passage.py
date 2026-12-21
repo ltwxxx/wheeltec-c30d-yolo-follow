@@ -4,7 +4,7 @@ from types import SimpleNamespace as Obj
 import pytest
 
 from lidar_geometry import sector_clearances
-from multimodal import Passage, clearance_reason, trial_clearance_reason
+from multimodal import Passage, automatic_limit, clearance_reason, trial_clearance_reason
 import importlib.util
 from pathlib import Path
 
@@ -18,7 +18,7 @@ def make_session(execute=True):
                             for side in ('front', 'left', 'right', 'rear')})
     p.observe(10.06)
     data = dict(session_id=p.id, worker='worker', seq=1, observation_id='one', action='forward')
-    health = dict(ready=True, available_forward_mps=.07, odometry=dict(age_s=.02, pose=(0., 0., 0.)))
+    health = dict(ready=True, available_forward_mps=.07, odometry=dict(age_s=.02, pose=(0., 0., 0.), forward_mps=0.))
     return p, data, health
 
 
@@ -110,7 +110,7 @@ def test_ten_centimetre_trial_stops_at_any_side_or_short_stopping_distance(side)
     f['sectors']['front']['trial_forward_travel_m'] = .50
     p.action, p.until = 'forward', 10.47
     assert p.velocity(10.08, health, trial_speed=.04) == (.04, 0.)
-    assert clearance_reason('forward', f['sectors'])
+    assert not clearance_reason('forward', f['sectors'])
     f['sectors'][side]['clearance_m'] = .10
     assert p.velocity(10.09, health, trial_speed=.04) == (0., 0.)
     assert p.action == 'stop'
@@ -119,6 +119,49 @@ def test_ten_centimetre_trial_stops_at_any_side_or_short_stopping_distance(side)
     assert trial_clearance_reason(f, 10.09, .04)
     del f['sectors']['front']['trial_forward_travel_m']
     assert trial_clearance_reason(f, 10.09, .04)
+
+
+@pytest.mark.parametrize('side', ['front', 'left', 'right', 'rear'])
+@pytest.mark.parametrize('action', ['forward', 'left', 'right'])
+def test_auto_motion_stops_at_five_cm_including_during_a_step(side, action):
+    p, data, h = make_session()
+    sector = p.frame['sectors'][side]
+    sector['clearance_m'] = .06
+    assert action in p.observe(10.065)['allowed_actions']
+    p.decide(dict(data, action=action), 10.07)
+    v, w = p.velocity(10.08, h)
+    if action == 'forward':
+        assert 0 < v < .04 and w == 0
+    else:
+        assert v == 0 and abs(w) == .1
+    sector['clearance_m'] = .05
+    assert p.observe(10.09)['allowed_actions'] == ['stop']
+    assert p.velocity(10.09, h) == (0., 0.) and side in p.reason
+    sector['clearance_m'] = .8
+    assert p.velocity(10.1, h) == (0., 0.)  # requires a new decision
+
+
+def test_auto_limit_reserves_scan_age_watchdog_and_braking_before_the_five_cm_boundary():
+    p, data, h = make_session()
+    sectors = p.frame['sectors']
+    sectors['front']['clearance_m'] = .07
+    fresh, veto = automatic_limit('forward', sectors, 0., 0.)
+    assert fresh == .04 and not veto
+    slower, veto = automatic_limit('forward', sectors, .25, 0.)
+    assert 0 < slower < fresh and not veto
+    assert slower * .60 + slower**2 / .60 + .0005 < .07 - .05
+    assert automatic_limit('forward', sectors, .25, fresh)[1]
+    assert automatic_limit('left', sectors, .25, fresh)[1]
+    p.decide(data, 10.07)
+    h['odometry']['forward_mps'] = .08
+    assert p.velocity(10.08, h) == (0., 0.) and '停车余量' in p.reason
+
+
+@pytest.mark.parametrize('age,speed', [(-.01, 0.), (.251, 0.), (math.nan, 0.), (0., None),
+                                        (0., math.nan), (0., math.inf)])
+def test_auto_limits_reject_invalid_timing_and_feedback(age, speed):
+    p, _, _ = make_session()
+    assert automatic_limit('forward', p.frame['sectors'], age, speed)[1]
 
 
 @pytest.mark.parametrize('action', ['forward', 'left', 'right'])

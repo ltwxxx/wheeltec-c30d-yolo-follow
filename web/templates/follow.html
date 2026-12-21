@@ -279,6 +279,7 @@
               <div><dt>模型建议</dt><dd id="suggestion">—</dd></div><div><dt>底盘指令</dt><dd id="actual-action">—</dd></div><div><dt>总延迟</dt><dd id="total-latency">—</dd></div>
             </dl>
             <p class="timing" id="timing">等待推理数据</p>
+            <p class="timing" id="auto-clearance"></p>
           </section>
           <section id="search-pane" aria-label="找物" hidden>
             <label class="field-label" for="search-query">寻找什么物体？</label>
@@ -584,6 +585,8 @@
       if (active && task.value !== p.task) task.value = p.task;
       get('suggestion').textContent = latency?.total_ms != null ? names[p.suggestion] || '—' : '—';
       get('actual-action').textContent = actual;
+      get('auto-clearance').textContent = Number.isFinite(p?.auto_clearance_m)
+        ? '自动通行 · 保护圈外至少留 ' + Math.round(p.auto_clearance_m * 100) + ' cm，行驶中预留制动距离。' : '';
       get('total-latency').textContent = milliseconds(latency?.total_ms);
       get('timing').textContent = latency?.total_ms != null ? '取帧 ' + milliseconds(latency.fetch_ms) +
         ' · 推理 ' + milliseconds(latency.infer_ms) + ' · 回传往返 ' + milliseconds(p.reply_ms) : '等待本次任务的推理结果';

@@ -3,6 +3,7 @@ from collections import deque
 import math
 import secrets
 from follow_settings import SETTINGS, TRIAL_BODY_CLEARANCE_M
+from room_grid import AUTO_CLEARANCE_M
 
 
 ACTIONS = ('stop', 'forward', 'left', 'right')
@@ -10,22 +11,48 @@ LINK_TIMEOUT = .24
 TRIAL_SPEED_MPS = .04
 TRIAL_SECONDS = .40
 TRIAL_STARTUP_SECONDS = 1.5
+AUTO_FORWARD_MPS = .04
+STOP_DELAY_S = .35  # Covers the 280 ms actuator watchdog and its 50 ms tick.
 
 
 def clearance_reason(action, sectors, *, trial=False):
     if action == 'stop':
         return ''
-    direction = 'front' if action == 'forward' else action
+    threshold = TRIAL_BODY_CLEARANCE_M if trial else AUTO_CLEARANCE_M
     for side in ('front', 'left', 'right', 'rear'):
         sector = (sectors or {}).get(side) or {}
         distance = sector.get('clearance_m')
-        if sector.get('covered_bins') != 18 or type(distance) not in (int, float) or not math.isfinite(distance):
+        if (sector.get('covered_bins') != 18 or sector.get('total_bins', 18) != 18
+                or type(distance) not in (int, float) or not math.isfinite(distance)):
             return '雷达覆盖不足：' + side
-        blocked = (distance <= TRIAL_BODY_CLEARANCE_M if trial
-                   else distance < (.35 if side == direction else .10))
-        if blocked:
+        if distance <= threshold:
             return '车身附近有障碍：' + side
     return ''
+
+
+def automatic_limit(action, sectors, scan_age, measured):
+    """Return a linear speed ceiling and a veto for one low-speed autonomous tick."""
+    reason = clearance_reason(action, sectors)
+    if reason or action == 'stop':
+        return 0., reason
+    if type(scan_age) not in (float, int) or not 0 <= scan_age <= .25:
+        return 0., '雷达观测过期'
+    if type(measured) not in (float, int) or not math.isfinite(measured):
+        return 0., '底盘速度无效'
+    # Sectors only report their nearest hit, not its bearing. Reserve the
+    # full translation in every sector, including while coasting into a turn.
+    nearest = min(sectors[s]['clearance_m'] for s in ('front', 'left', 'right', 'rear'))
+    room = nearest - AUTO_CLEARANCE_M - .0005  # sensor rounds to nearest mm
+    delay = scan_age + STOP_DELAY_S
+    decel = SETTINGS.brake_deceleration_mps2
+    if room <= abs(measured) * delay + measured**2 / (2 * decel):
+        return 0., '障碍前停车余量不足'
+    # Solve v * delay + v² / (2a) < room. Round down to whole mm/s.
+    ceiling = decel * (math.sqrt(delay**2 + 2 * room / decel) - delay)
+    limit = min(AUTO_FORWARD_MPS, math.floor(ceiling * 1000) / 1000)
+    if action == 'forward' and not limit:
+        return 0., '障碍前停车余量不足'
+    return limit, ''
 
 
 def trial_clearance_reason(frame, now, speed):
@@ -40,7 +67,7 @@ def trial_clearance_reason(frame, now, speed):
         return '底盘速度无效'
     speed = max(TRIAL_SPEED_MPS, abs(speed))
     # Reserve a full pulse, scan age, watchdog and estimated braking travel.
-    needed = speed * (TRIAL_STARTUP_SECONDS + TRIAL_SECONDS + .35 + max(0., now - frame['scan_at']))
+    needed = speed * (TRIAL_STARTUP_SECONDS + TRIAL_SECONDS + STOP_DELAY_S + max(0., now - frame['scan_at']))
     needed += speed**2 / (2 * SETTINGS.brake_deceleration_mps2)
     return '直行通道停车余量不足' if travel <= needed else ''
 
@@ -106,7 +133,7 @@ class Passage:
             item = (f['observation_id'], f['captured_at'])
             if not self.issued or item != self.issued[-1]:
                 self.issued.append(item)
-        allowed = [a for a in ACTIONS if not clearance_reason(a, f.get('sectors'))] if now-f['scan_at']<=.25 else ['stop']
+        allowed = [a for a in ACTIONS if not automatic_limit(a, f.get('sectors'), now-f['scan_at'], 0.)[1]]
         return dict(f, session_id=self.id, task=self.task, image_age_ms=(now-f['captured_at'])*1000,
                     allowed_actions=allowed)
 
@@ -136,7 +163,8 @@ class Passage:
         if data.get('inference_ok') is False:
             self.finish_step(now, '电脑推理失败，停车等待')
         elif action == 'stop' or not self.execute:
-            veto = clearance_reason(action, (self.frame or {}).get('sectors'))
+            f = self.frame or {}
+            _, veto = automatic_limit(action, f.get('sectors'), now-f.get('scan_at', 0.), 0.)
             self.finish_step(now, '模型请求停车' if self.execute else ('只观察 · ' + veto if veto else '只观察'))
         elif self.action == 'stop':
             self.action = action
@@ -157,13 +185,14 @@ class Passage:
         if now >= self.until:
             reason = '短测时间已到' if trial_speed is not None else '单步结束，等待新观测'
         elif (not health.get('ready') or not health.get('available_forward_mps')
-              or odom.get('age_s', 1) > .2 or not pose):
+              or not 0 <= odom.get('age_s', 1) <= .2 or not pose):
             reason = '底盘反馈过期或电量受限'
-        elif now-f.get('scan_at', 0.) > .25 or now-f.get('captured_at', 0.) > .35:
+        elif not 0 <= now-f.get('scan_at', 0.) <= .25 or not 0 <= now-f.get('captured_at', 0.) <= .35:
             reason = '相机或雷达过期'
         else:
             if trial_speed is None:
-                reason = clearance_reason(self.action, f.get('sectors'))
+                limit, reason = automatic_limit(self.action, f.get('sectors'), now-f['scan_at'],
+                                                odom.get('forward_mps'))
             else:
                 measured = odom.get('forward_mps', math.nan)
                 reason = trial_clearance_reason(f, now, max(abs(measured), trial_speed))
@@ -181,7 +210,10 @@ class Passage:
             self.finish_step(now, reason)
             return 0., 0.
         if self.action == 'forward':
-            return trial_speed if trial_speed is not None else .04, 0.
+            if trial_speed is None:
+                self.reason = '窄道减速' if limit < AUTO_FORWARD_MPS else '短步执行中'
+                return limit, 0.
+            return trial_speed, 0.
         return 0., .10 if self.action == 'left' else -.10
 
     def settled_trial_result(self, now, health):
@@ -215,6 +247,7 @@ class Passage:
     def status(self, now):
         f = self.frame or {}
         return dict(session_id=self.id, task=self.task, execute=self.execute, online=now-self.heartbeat<=self.link_timeout,
+                    auto_clearance_m=AUTO_CLEARANCE_M,
                     reply_ms=self.reply_ms,
                     action=self.action, suggestion=self.suggestion, reason=self.reason, latency=self.latency,
                     sectors=f.get('sectors') if now-f.get('scan_at', 0.) <= .4 else None)

@@ -144,6 +144,22 @@ def test_patrol_stops_for_localization_loss_person_and_old_scan():
     assert p.velocity(10.05, ObjectSearch(), f, None, h, False) == (0.0, 0.0)
 
 
+def test_patrol_navigation_uses_live_speed_and_body_clearance():
+    grid = RoomGrid(np.zeros((100, 100)), 0.05, [0, 0, 0])
+    nav = SimpleNamespace(activate=lambda _: None, pose=(2., 2., 0.), pose_at=10.)
+    patrol = Patrol(grid, 'run', nav)
+    sectors = {s: dict(covered_bins=18, clearance_m=.08) for s in ('front', 'left', 'right', 'rear')}
+    frame = dict(scan_at=10., captured_at=10., sectors=sectors)
+    def drive(speed):
+        return patrol.drive(.04, 0., frame, nav.pose, 10.15, speed)
+    assert drive(0.) == (.04, 0.)
+    sectors['right']['clearance_m'] = .06
+    assert 0 < drive(0.)[0] < .04
+    assert drive(.04) == (0., 0.)
+    sectors['right']['clearance_m'] = .05
+    assert drive(0.) == (0., 0.)
+
+
 def test_last_step_cancels_immediately_when_target_changes():
     grid = RoomGrid(np.zeros((100, 100)), 0.05, [0, 0, 0])
     nav = SimpleNamespace(activate=lambda _: None, pose=(2, 2, 0), pose_at=10)

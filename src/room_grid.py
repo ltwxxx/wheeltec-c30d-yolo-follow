@@ -6,6 +6,26 @@ from scipy.ndimage import distance_transform_edt
 from PIL import Image, ImageDraw
 
 
+# Match the enclosing turning circle used by sector_clearances() and Nav2.
+# The margin is outside that circle, never a raw range from the laser.
+BODY_RADIUS_M = 0.20
+AUTO_CLEARANCE_M = 0.05
+
+
+def required_spacing(res):
+    """Cell-centre distance for a whole path segment past a blocked square."""
+    half_diagonal = res / math.sqrt(2)
+    # The nearest point can be between two path vertices, at most half a
+    # diagonal from the closer vertex. Also cover the entire obstacle cell.
+    return math.hypot(BODY_RADIUS_M + AUTO_CLEARANCE_M + half_diagonal, half_diagonal)
+
+
+def route_gap(spacing, res):
+    """Conservative lower bound on the clearance outside the body circle."""
+    half_diagonal = res / math.sqrt(2)
+    return math.sqrt(max(0., spacing**2 - half_diagonal**2)) - half_diagonal - BODY_RADIUS_M
+
+
 def pixel_polygon(points, shape):
     if not isinstance(points, list) or not 3 <= len(points) <= 64:
         raise ValueError('区域需要 3 至 64 个顶点')
@@ -58,7 +78,29 @@ class RoomGrid:
     def safe(self, cell):
         x, y = cell
         h, w = self.cells.shape
-        return 0 <= x < w and 0 <= y < h and self.clear[y, x] >= 0.24
+        return 0 <= x < w and 0 <= y < h and self.clear[y, x] > required_spacing(self.res)
+
+    def safe_segment(self, start, end):
+        """Check the swept circle at the actual poses, including between grid centres."""
+        start, end = np.asarray(start[:2]), np.asarray(end[:2])
+        low, high = np.minimum(start, end), np.maximum(start, end)
+        radius = BODY_RADIUS_M + AUTO_CLEARANCE_M
+        x0, y0 = self.cell(np.nextafter(low - radius, -np.inf))
+        x1, y1 = self.cell(high + radius)
+        h, w = self.cells.shape
+        if x0 < 0 or y0 < 0 or x1 >= w or y1 >= h:
+            return False
+        y, x = np.nonzero(self.cells[y0:y1 + 1, x0:x1 + 1])
+        if not len(x):
+            return True
+        obstacles = (np.column_stack((x + x0, y + y0)) + .5) * self.res + self.origin[:2]
+        relative = obstacles - start
+        delta = end - start
+        length_sq = delta @ delta
+        if length_sq:
+            t = np.clip((relative @ delta) / length_sq, 0., 1.)
+            relative -= t[:, None] * delta
+        return bool(np.linalg.norm(relative, axis=1).min() > radius + self.res / math.sqrt(2))
 
     def sees(self, a, b):
         length = max(abs(a[0] - b[0]), abs(a[1] - b[1]), 1)

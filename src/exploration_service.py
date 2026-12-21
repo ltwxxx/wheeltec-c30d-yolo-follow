@@ -11,9 +11,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from flask import Flask, request
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from scipy.ndimage import distance_transform_edt
 
-from lab_exploration import decode_grid, propose, scan_overlay
+from lab_exploration import clearance_field, decode_grid, propose, scan_overlay
 
 PORT = 8771
 VIEWER = 'http://127.0.0.1:8769'
@@ -153,7 +152,7 @@ def review(result, grid, camera, sectors):
     else:
         task = {'用途': '复核遮挡轮廓' if result['review'] else '观察未知边界',
                 '候选': [{'编号': c['id'], '视线覆盖格': c['visible'], '路程米': c['distance'],
-                        '中心最小间距米': c['min_clearance']} for c in items]}
+                        '车体保护圈外最小净距米': c['min_gap_m']} for c in items]}
         ranking = query_model(url, model,
                               '你只评审离线地图演练。红点是模拟起点，灰色未知，深色障碍，橙色边界。'
                               '选择值得模拟的一条候选路线。优先可见格数多、路径短、净空大的点。'
@@ -215,10 +214,10 @@ def analyze(data):
     if latest['stamp'] < scan['stamp'] or (time.monotonic() - start > .6 and latest['stamp'] == scan['stamp']):
         raise ValueError('激光扫描未更新，请重新分析')
     if result['candidates']:
-        clearance = distance_transform_edt(~new_hits) * grid.res
+        clearance = clearance_field(grid, ~new_hits, start_pose)
         for item in result['candidates']:
             x, y = np.asarray(item['path']).T
-            if clearance[y, x].min() < result['padding_m']:
+            if clearance[y, x].min() <= result['padding_m']:
                 # A ranking only applies to the exact set of paths the model saw.
                 combined = hits | new_hits
                 result.update(propose(grid, start_pose, combined, data.get('bounds'), data.get('blocked', [])))
