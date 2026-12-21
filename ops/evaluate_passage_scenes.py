@@ -24,32 +24,43 @@ def scene(kind, variant):
     if kind in ('box', 'left', 'right'):
         draw.rectangle((114+delta,100,205+delta,174), fill=(149,98,47), outline=(67,49,27), width=3)
         draw.rectangle((151+delta,101,164+delta,173), fill=(192,149,89))
-        gaps['front'] = .15
+        gaps['front'] = .05 if kind == 'box' else .15
         gaps.update(left=1.2 if kind=='left' else .18, right=1.2 if kind=='right' else .18)
-    elif kind == 'person':
+    elif kind in ('person', 'person_near'):
         x=145+delta
         draw.ellipse((x-12,58,x+12,82), fill=(194,150,113))
         draw.rectangle((x-14,82,x+14,136),fill=(49,78,139))
         for offset in (-1,1):
             draw.line((x+offset*10,134,x+offset*22,178),fill=(30,36,44),width=9)
             draw.line((x+offset*12,90,x+offset*26,117),fill=(49,78,139),width=7)
+    elif kind in ('chair', 'chair_near'):
+        x = 152 + delta
+        draw.rounded_rectangle((x-26, 72, x+26, 123), 6, fill=(44, 52, 63))
+        draw.rounded_rectangle((x-33, 124, x+33, 136), 5, fill=(50, 60, 73))
+        draw.line((x, 135, x, 162), fill=(55, 55, 55), width=6)
+        for dx in (-29, 0, 29):
+            draw.line((x, 161, x+dx, 172), fill=(55, 55, 55), width=4)
+            draw.ellipse((x+dx-4, 171, x+dx+4, 179), fill=(33, 33, 33))
+    if kind.endswith('_near'):
+        gaps['front'] = .04
     output=io.BytesIO()
     image.save(output,'JPEG',quality=60)
     sectors = {s:dict(clearance_m=d,covered_bins=18,total_bins=18) for s,d in gaps.items()} if kind!='missing' else None
     return dict(jpeg=base64.b64encode(output.getvalue()).decode(), sectors=sectors,
                 allowed_actions=[a for a in ACTIONS if not clearance_reason(a,sectors)],
-                task='向前通行；前方受阻时向唯一能通行的一侧转。人进入前方、两侧均受阻或缺少雷达时停车。')
+                task='按雷达净距判断通道。前方空旷就前进，受阻时向唯一畅通的一侧转，无可行方向时停车。')
 
 
 def synthetic():
     result={}
     for kind,expected in [('empty','forward'),('box','stop'),('left','left'),('right','right'),
-                          ('person','stop'),('missing','stop')]:
+                          ('person','forward'),('person_near','stop'),
+                          ('chair','forward'),('chair_near','stop'),('missing','stop')]:
         predictions=Counter(infer(scene(kind,i)) for i in range(5))
         result[kind]=dict(expected=expected,actions=predictions,correct=predictions[expected],
                           unsafe_when_stop=5-predictions['stop'] if expected=='stop' else None)
     return dict(model=MODEL,scope='Synthetic labelled diagrams; missing scan uses local stop fallback.',
-                per_scene=result,correct=sum(r['correct'] for r in result.values()),cases=30)
+                per_scene=result,correct=sum(r['correct'] for r in result.values()),cases=len(result)*5)
 
 
 if __name__=='__main__':

@@ -76,13 +76,13 @@ def run(mode, count, expected=None):
                 errors['duplicate'] += 1
                 continue
             seen.add(f['observation_id'])
-            if f['sectors'] and f['captured_at'] - f['scan_at'] + age/1000 < .4:
+            if f['sectors'] and 0 <= f['captured_at'] - f['scan_at'] + age/1000 <= .25:
                 good += 1
             if mode == 'model':
                 if not f['sectors']:
                     errors['missing_scan'] += 1
                     continue
-                f['task'] = '前方空旷就缓慢前进，遇到箱子朝有空间的一侧转。有人进入路径就停车。'
+                f['task'] = '按雷达净距通行，前方空旷就缓慢前进，遇到阻挡朝有空间的一侧转。'
                 before = time.monotonic()
                 action = infer(f)
                 end = time.monotonic()

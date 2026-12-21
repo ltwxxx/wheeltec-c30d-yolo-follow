@@ -106,7 +106,10 @@ assert lab.status_code == 200
 assert 'MuJoCo MJCF' in lab.get_data(as_text=True)
 assert 'AI 补图演练' in lab.get_data(as_text=True)
 assert 'start_gap_m' in lab.get_data(as_text=True)
+assert '画面提示' in lab.get_data(as_text=True)
 assert b'id="auto-clearance"' in response.data
+assert '雷达避障' in response.get_data(as_text=True)
+assert app.test_client().get('/status').json['passage']['obstacle_source'] == 'lidar'
 from multimodal import Passage
 from room_grid import BODY_RADIUS_M
 from follow_bridges.lidar_geometry import sector_clearances

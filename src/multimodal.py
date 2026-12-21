@@ -12,6 +12,7 @@ TRIAL_SPEED_MPS = .04
 TRIAL_SECONDS = .40
 TRIAL_STARTUP_SECONDS = 1.5
 AUTO_FORWARD_MPS = .04
+MAX_SCAN_AGE = .25
 STOP_DELAY_S = .35  # Covers the 280 ms actuator watchdog and its 50 ms tick.
 
 
@@ -20,9 +21,9 @@ def clearance_reason(action, sectors, *, trial=False):
         return ''
     threshold = TRIAL_BODY_CLEARANCE_M if trial else AUTO_CLEARANCE_M
     for side in ('front', 'left', 'right', 'rear'):
-        sector = (sectors or {}).get(side) or {}
-        distance = sector.get('clearance_m')
-        if (sector.get('covered_bins') != 18 or sector.get('total_bins', 18) != 18
+        sector = sectors.get(side) if isinstance(sectors, dict) else None
+        distance = sector.get('clearance_m') if isinstance(sector, dict) else None
+        if (not isinstance(sector, dict) or sector.get('covered_bins') != 18 or sector.get('total_bins', 18) != 18
                 or type(distance) not in (int, float) or not math.isfinite(distance)):
             return '雷达覆盖不足：' + side
         if distance <= threshold:
@@ -35,7 +36,7 @@ def automatic_limit(action, sectors, scan_age, measured):
     reason = clearance_reason(action, sectors)
     if reason or action == 'stop':
         return 0., reason
-    if type(scan_age) not in (float, int) or not 0 <= scan_age <= .25:
+    if type(scan_age) not in (float, int) or not 0 <= scan_age <= MAX_SCAN_AGE:
         return 0., '雷达观测过期'
     if type(measured) not in (float, int) or not math.isfinite(measured):
         return 0., '底盘速度无效'
@@ -81,6 +82,9 @@ class Passage:
         self.worker = None
         self.heartbeat = -math.inf
         self.frame = None
+        self.scan_id = None
+        self.scan_at = 0.
+        self.sectors = None
         self.issued = deque(maxlen=16)
         self.seq = 0
         self.after = 0.
@@ -125,17 +129,40 @@ class Passage:
         self.issued.clear()
         self.finish_step(now, '等待新观测')
 
+    def update_scan(self, packet, requested_at):
+        """A repeated HTTP read must never make a scan younger. No camera fallback."""
+        stamp, age = packet.get('stamp'), packet.get('scan_age')
+        if (type(stamp) is not int or stamp <= 0 or (self.scan_id is not None and stamp < self.scan_id)
+                or type(age) not in (float, int) or not math.isfinite(age) or age < 0):
+            self.sectors = None
+            return
+        at = requested_at - age
+        if stamp == self.scan_id:
+            self.scan_at = min(self.scan_at, at)
+            return
+        self.scan_id, self.scan_at = stamp, at
+        self.sectors = packet.get('sectors')
+
+    def motion_frame(self):
+        # Keep the original camera-paired scan for target ranging and brake trials.
+        if self.frame:
+            return dict(self.frame, scan_at=self.scan_at, sectors=self.sectors)
+
+    def limit(self, action, now, measured):
+        return automatic_limit(action, self.sectors, now - self.scan_at, measured)
+
     def observe(self, now):
-        f = self.frame
+        f = self.motion_frame()
         if not f or now - f['captured_at'] > .4:
             raise ValueError('相机画面过期')
         if self.id and f['captured_at'] > self.after:
             item = (f['observation_id'], f['captured_at'])
             if not self.issued or item != self.issued[-1]:
                 self.issued.append(item)
-        allowed = [a for a in ACTIONS if not automatic_limit(a, f.get('sectors'), now-f['scan_at'], 0.)[1]]
+        allowed = [a for a in ACTIONS if not self.limit(a, now, 0.)[1]]
         return dict(f, session_id=self.id, task=self.task, image_age_ms=(now-f['captured_at'])*1000,
-                    allowed_actions=allowed)
+                    scan_id=str(self.scan_id) if self.scan_id else None, allowed_actions=allowed,
+                    lidar_reason=self.limit('forward', now, 0.)[1])
 
     def decide(self, data, now):
         if not self.id or data.get('session_id') != self.id or data.get('worker') != self.worker:
@@ -160,12 +187,13 @@ class Passage:
             if type(value) in (int, float) and 0 <= value <= 60000:
                 self.latency[field] = round(value, 1)
         self.suggestion = action
+        _, veto = self.limit('forward' if action == 'stop' else action, now, 0.)
         if data.get('inference_ok') is False:
             self.finish_step(now, '电脑推理失败，停车等待')
+        elif veto:
+            self.finish_step(now, veto if self.execute else '只观察 · ' + veto)
         elif action == 'stop' or not self.execute:
-            f = self.frame or {}
-            _, veto = automatic_limit(action, f.get('sectors'), now-f.get('scan_at', 0.), 0.)
-            self.finish_step(now, '模型请求停车' if self.execute else ('只观察 · ' + veto if veto else '只观察'))
+            self.finish_step(now, '模型未提出行驶动作' if self.execute else '只观察')
         elif self.action == 'stop':
             self.action = action
             # Leave room inside one second for the actuator's 280 ms watchdog and 50 ms tick.
@@ -178,7 +206,7 @@ class Passage:
             self.stop(now, '电脑连接中断，请重新启动')
         if not self.id or not self.execute or self.action == 'stop':
             return 0., 0.
-        f = self.frame or {}
+        f = (self.frame if trial_speed is not None else self.motion_frame()) or {}
         odom = health.get('odometry') or {}
         pose = odom.get('pose')
         reason = ''
@@ -187,12 +215,13 @@ class Passage:
         elif (not health.get('ready') or not health.get('available_forward_mps')
               or not 0 <= odom.get('age_s', 1) <= .2 or not pose):
             reason = '底盘反馈过期或电量受限'
-        elif not 0 <= now-f.get('scan_at', 0.) <= .25 or not 0 <= now-f.get('captured_at', 0.) <= .35:
-            reason = '相机或雷达过期'
+        elif not 0 <= now-f.get('scan_at', 0.) <= MAX_SCAN_AGE:
+            reason = '雷达观测过期'
+        elif not 0 <= now-f.get('captured_at', 0.) <= .35:
+            reason = '相机画面过期'
         else:
             if trial_speed is None:
-                limit, reason = automatic_limit(self.action, f.get('sectors'), now-f['scan_at'],
-                                                odom.get('forward_mps'))
+                limit, reason = self.limit(self.action, now, odom.get('forward_mps'))
             else:
                 measured = odom.get('forward_mps', math.nan)
                 reason = trial_clearance_reason(f, now, max(abs(measured), trial_speed))
@@ -245,9 +274,10 @@ class Passage:
         return self.reason + '；' + outcome
 
     def status(self, now):
-        f = self.frame or {}
+        age = now - self.scan_at if self.scan_id else None
         return dict(session_id=self.id, task=self.task, execute=self.execute, online=now-self.heartbeat<=self.link_timeout,
-                    auto_clearance_m=AUTO_CLEARANCE_M,
+                    auto_clearance_m=AUTO_CLEARANCE_M, obstacle_source='lidar',
+                    scan_age_s=age, lidar_reason=self.limit('forward', now, 0.)[1],
                     reply_ms=self.reply_ms,
                     action=self.action, suggestion=self.suggestion, reason=self.reason, latency=self.latency,
-                    sectors=f.get('sectors') if now-f.get('scan_at', 0.) <= .4 else None)
+                    sectors=self.sectors if age is not None and 0 <= age <= MAX_SCAN_AGE else None)

@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 from follow_settings import SETTINGS
-from multimodal import AUTO_FORWARD_MPS, automatic_limit
+from multimodal import AUTO_FORWARD_MPS, MAX_SCAN_AGE, automatic_limit, clearance_reason
 from object_search import overlap
 from room_grid import Coverage, RoomGrid
 
@@ -196,6 +196,12 @@ class Patrol:
         self.reason = reason
         return 0.0, 0.0
 
+    def block(self, now, reason):
+        self.blocked_at = now
+        self.final_until = 0.0
+        self.wait_since = self.path = self.progress_pose = None
+        return self.note(reason)
+
     def observing(self, now):
         return (
             self.stage in ('scan', 'inspect', 'approach')
@@ -224,7 +230,7 @@ class Patrol:
         direction = 'forward' if v else 'left' if w > 0 else 'right'
         limit, veto = automatic_limit(direction, frame.get('sectors'), now - frame['scan_at'], measured)
         if veto:
-            return self.note(veto)
+            return self.block(now, veto)
         if v > limit:
             self.reason = '窄道减速'
             return limit, w
@@ -311,7 +317,7 @@ class Patrol:
             return self.drive(0.0, math.copysign(0.10, error), frame, pose, now, measured)
         return self.drive(AUTO_FORWARD_MPS, 0.0, frame, pose, now, measured)
 
-    def velocity(self, now, search, frame, sensors, health, person):
+    def velocity(self, now, search, frame, sensors, health, perception_fault=''):
         pose = self.nav.pose
         odom = health.get('odometry') or {}
         if (
@@ -321,20 +327,17 @@ class Patrol:
             or not health.get('available_forward_mps')
             or not 0 <= odom.get('age_s', 1) <= 0.2
             or not frame
-            or not 0 <= now - frame['scan_at'] <= 0.25
             or not 0 <= now - frame['captured_at'] <= 0.35
+            or perception_fault
         ):
-            self.final_until = 0.0
-            self.wait_since = None
-            return self.note('定位、传感器或底盘未就绪')
-        if person:
-            self.blocked_at = now
+            return self.block(now, perception_fault or '定位、传感器或底盘未就绪')
+        if not 0 <= now - frame['scan_at'] <= MAX_SCAN_AGE:
+            return self.block(now, '雷达观测过期')
+        veto = clearance_reason('forward', frame.get('sectors'))
+        if veto:
+            return self.block(now, veto)
         if self.blocked_at is not None and now - self.blocked_at < 0.5:
-            self.final_until = 0.0
-            self.wait_since = None
-            self.path = None
-            self.progress_pose = None
-            return self.note('前方有人，停车等待')
+            return self.note('等待雷达和通道连续就绪')
         if self.stage in ('done', 'blocked'):
             return 0.0, 0.0
         measured = odom.get('forward_mps')

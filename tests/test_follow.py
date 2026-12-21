@@ -325,8 +325,8 @@ def viewer(monkeypatch, tmp_path):
     return viewer
 
 
-@pytest.mark.parametrize('hazard', ['person', 'stale', 'inference', 'disabled'])
-def test_passage_blocks_people_and_requires_fresh_perception(viewer, hazard):
+@pytest.mark.parametrize('hazard', ['person', 'stale', 'inference', 'disabled', 'late_obstacle', 'expired_scan'])
+def test_passage_uses_lidar_for_obstacles_and_stops_on_faults(viewer, monkeypatch, hazard):
     viewer.state.update(enabled=True, inference_error=False)
     viewer.observation_time = 10.
     viewer.control_link.update(health_at=10., bridge_time=10.,
@@ -336,11 +336,32 @@ def test_passage_blocks_people_and_requires_fresh_perception(viewer, hazard):
     p.start('通行', True, 10.)
     p.frame = dict(captured_at=10., scan_at=10., sectors={
         s: dict(clearance_m=.09, covered_bins=18) for s in ('front', 'left', 'right', 'rear')})
+    p.update_scan(dict(stamp=1, scan_age=.22 if hazard == 'expired_scan' else .01,
+                       sectors=p.frame['sectors']), 10.)
     p.action, p.until = 'forward', 10.6
     viewer.plan_tick(10.02)
     assert viewer.pending_command[-2:] == (.04, 0.)
     if hazard == 'person':
         viewer.observations.update(scene(10.)[0])
+        assert '画面有人' in viewer.brake_trial_block(10.04, .04)
+        viewer.plan_tick(10.04)
+        assert p.action == 'forward' and viewer.pending_command[-2:] == (.04, 0.)
+        sectors = dict(p.frame['sectors'], front=dict(clearance_m=.05, covered_bins=18))
+        p.update_scan(dict(stamp=2, scan_age=0., sectors=sectors), 10.05)
+        viewer.plan_tick(10.06)
+        assert 'front' in p.reason and viewer.pending_command[-2:] == (0., 0.)
+        return
+    elif hazard in ('late_obstacle', 'expired_scan'):
+        if hazard == 'late_obstacle':
+            sectors = dict(p.frame['sectors'], left=dict(clearance_m=.04, covered_bins=18))
+            p.update_scan(dict(stamp=2, scan_age=0., sectors=sectors), 10.03)
+        sent = []
+        monkeypatch.setattr(viewer.time, 'monotonic', lambda: 10.04)
+        viewer.actuator_request = lambda method, path, payload: sent.append(payload)
+        viewer.send_latest_command()
+        assert p.action == 'stop' and not sent[-1]['active']
+        assert ('left' if hazard == 'late_obstacle' else '过期') in p.reason
+        return
     elif hazard == 'stale':
         viewer.observation_time = 9.
     elif hazard == 'inference':

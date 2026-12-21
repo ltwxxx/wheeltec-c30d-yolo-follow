@@ -585,8 +585,11 @@
       if (active && task.value !== p.task) task.value = p.task;
       get('suggestion').textContent = latency?.total_ms != null ? names[p.suggestion] || '—' : '—';
       get('actual-action').textContent = actual;
+      const scanAge=Number.isFinite(p?.scan_age_s) ? ' · ' + milliseconds(p.scan_age_s * 1000) : '';
+      const lidar=p?.lidar_reason === '' ? '净距通过' : (p?.lidar_reason || '等待雷达');
       get('auto-clearance').textContent = Number.isFinite(p?.auto_clearance_m)
-        ? '自动通行 · 保护圈外至少留 ' + Math.round(p.auto_clearance_m * 100) + ' cm，行驶中预留制动距离。' : '';
+        ? '雷达避障 · ' + lidar + scanAge + '。保护圈外至少留 ' + Math.round(p.auto_clearance_m * 100) +
+          ' cm，行驶中预留制动距离。画面中的人和家具仅作提示。' : '';
       get('total-latency').textContent = milliseconds(latency?.total_ms);
       get('timing').textContent = latency?.total_ms != null ? '取帧 ' + milliseconds(latency.fetch_ms) +
         ' · 推理 ' + milliseconds(latency.infer_ms) + ' · 回传往返 ' + milliseconds(p.reply_ms) : '等待本次任务的推理结果';
@@ -656,7 +659,8 @@
         backendSession = session;
         pageState = s;
         signal('connection', '控制台在线', 'good');
-        signal('depth-state', s.sensors.lidar ? '雷达可用' : '雷达待确认', s.sensors.lidar ? 'good' : 'warn');
+        const lidarReady = s.follow?.target != null ? s.sensors.lidar : !!s.passage?.sectors;
+        signal('depth-state', lidarReady ? '雷达可用' : '雷达待确认', lidarReady ? 'good' : 'warn');
         signal('control-state', s.control_ready ? '底盘已连接' : '底盘未就绪', s.control_ready ? 'good' : 'warn');
         showBattery(s.battery);
         get('control-state').title = s.control_error || '';

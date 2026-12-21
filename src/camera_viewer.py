@@ -207,17 +207,19 @@ def supervised_brake_step(mark, speed=TRIAL_SPEED_MPS):
             raise
 
 
-def person_block(now):
+def perception_fault(now):
     if not state['enabled'] or state.get('inference_error', True) or not 0 <= now - observation_time <= FRAME_TIMEOUT:
         return '等待新的人物识别结果'
-    return '画面有人，停车等待' if observations else ''
+    return ''
 
 
 def brake_trial_block(now, speed):
     f = passage.frame or {}
-    reason = person_block(now)
+    reason = perception_fault(now)
     if reason:
         return reason
+    if observations:
+        return '画面有人，停车等待'
     if now - f.get('captured_at', 0) > .35 or now - f.get('scan_at', 0) > .25:
         return '相机或雷达观测过期'
     return trial_clearance_reason(f, now, speed)
@@ -284,8 +286,8 @@ def plan_tick(now):
                             passage.stop(now, result)
                             start_generation += 1
                     elif patrol and search.active(passage.id) and passage.execute and now-passage.heartbeat <= passage.link_timeout:
-                        forward, turn = patrol.velocity(now, search, passage.frame, latest_search_sensors, health,
-                                                        bool(person_block(now)))
+                        forward, turn = patrol.velocity(now, search, passage.motion_frame(), latest_search_sensors,
+                                                        health, perception_fault(now))
                         if patrol.stage in ('done','blocked'):
                             completed_patrol=dict(patrol.status(), query=search.query, distance_m=search.distance)
                             passage.stop(now,patrol.reason)
@@ -293,7 +295,7 @@ def plan_tick(now):
                             forward=turn=0.
                     else:
                         if passage.execute and passage.action != 'stop':
-                            reason = person_block(now)
+                            reason = perception_fault(now)
                             if reason:
                                 passage.finish_step(now, reason)
                         forward, turn = passage.velocity(now, health)
@@ -333,6 +335,18 @@ def send_latest_command():
             armed = session.armed or bool(passage.id and passage.execute) or bool(teleop.token)
             if passage.id and not (patrol and search.active(passage.id)) and (passage.action == 'stop' or now >= passage.until):
                 forward = turn = 0.
+            if (forward or turn) and passage.execute and passage.id != brake_trial_id:
+                # A new return or a scan timeout can occur between planning and dispatch.
+                measured = (health_view(now).get('odometry') or {}).get('forward_mps')
+                limit, veto = passage.limit('forward' if forward else 'left' if turn > 0 else 'right', now, measured)
+                if veto or now - passage.heartbeat > passage.link_timeout:
+                    forward = turn = 0.
+                    if patrol and search.active(passage.id):
+                        patrol.block(now, veto or '电脑连接中断')
+                    else:
+                        passage.finish_step(now, veto or '电脑连接中断')
+                elif forward > limit:
+                    forward = limit
             active = bool(armed and (forward or turn) and now - tick < .10
                           and now - frame_at <= FRAME_TIMEOUT and health_view(now)['ready'])
             payload = {'active': active}
@@ -407,6 +421,27 @@ def disconnect(reason):
             observations.clear()
             observation_sensors = None
             observations_changed.notify_all()
+
+
+def refresh_clearance():
+    # Do not wait for camera encoding or inference on the laser path, or for HTTP on the control thread.
+    connection = HTTPConnection('127.0.0.1', 18767, timeout=.12)
+    while True:
+        started = time.monotonic()
+        try:
+            connection.request('GET', '/clearance')
+            response = connection.getresponse()
+            if response.status != 200:
+                raise ValueError('雷达数据桥不可用')
+            packet = json.loads(response.read())
+            if not isinstance(packet, dict):
+                raise ValueError('雷达数据无效')
+        except SENSOR_ERRORS:
+            connection.close()
+            packet = {}
+        with lock:
+            passage.update_scan(packet, started)
+        time.sleep(max(0., .05 - (time.monotonic() - started)))
 
 
 def capture():
@@ -1317,6 +1352,7 @@ if __name__ == '__main__':
         logger.addHandler(QueueHandler(records))
         logger.propagate = False
     listener.start()
+    threading.Thread(target=refresh_clearance, daemon=True).start()
     threading.Thread(target=capture, daemon=True).start()
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=refresh_health, daemon=True).start()

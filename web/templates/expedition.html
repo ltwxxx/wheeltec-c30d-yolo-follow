@@ -202,7 +202,8 @@ document.addEventListener('DOMContentLoaded',()=>{
     const gap=m=>Number.isFinite(m)?(m<0?'保护圈内有占用或未知格':cm(m)):'待更新';
     text('time',p.plan_ms+' ms · 规划');
     text('label',p.review?'遮挡轮廓复核':'边界观察点');
-    text('counts',p.groups+' 组待补边界 · '+(p.review?'仅复核轮廓':p.reachable_groups+' 组可见')+' · 起点净距 '+gap(p.start_gap_m));
+    const lidar=p.lidar_reason===''?'雷达净距通过':(p.lidar_reason||'等待雷达');
+    text('counts',p.groups+' 组待补边界 · '+(p.review?'仅复核轮廓':p.reachable_groups+' 组可见')+' · 起点净距 '+gap(p.start_gap_m)+' · 实车'+lidar);
     for(const [i,c] of p.candidates.entries()){
       const b=document.createElement('button'),id=document.createElement('em'),tip=document.createElement('small');
       id.textContent=c.id;tip.textContent='可见 '+c.visible+' 格 · 最小净距 '+gap(c.min_gap_m);
@@ -215,9 +216,8 @@ document.addEventListener('DOMContentLoaded',()=>{
     if(p.verdict){
       const v=p.verdict;
       text('engine',v.model.includes('8b')?'Qwen3-VL 8B · Q8':'Qwen3-VL 4B · Q4');
-      text('choice',v.choice==='hold'?'建议暂停':'建议演练 '+v.choice);
-      const risk={blocked:'前方受阻',uncertain:'看不清',person:'有人',none:'未见明显阻挡'}[v.risk];
-      text('reason','实车 · '+risk+'。'+v.scene.replace(/[。！]+$/,'')+'。'+(p.virtual?'原点演练 · ':'')+v.reason);
+      text('choice',v.choice==='hold'?'暂无推荐路线':'建议演练 '+v.choice);
+      text('reason','画面提示 · '+v.scene.replace(/[。！]+$/,'')+'。'+(p.virtual?'原点演练 · ':'选路依据 · ')+v.reason);
       text('frame-id','观测 '+String(p.frame_id).slice(-7)+' · 推理 '+(v.latency_ms/1000).toFixed(2)+' s · 总计 '+(p.total_ms/1000).toFixed(2)+' s');
     }
     select(sel);

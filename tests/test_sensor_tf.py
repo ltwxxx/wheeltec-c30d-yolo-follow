@@ -235,6 +235,36 @@ def test_invalid_inverse_transform_does_not_hide_other_paths(sensors):
     assert np.allclose(translation(result), (3., 0., 0.))
 
 
+def test_clearance_is_a_single_body_scan_without_camera_or_slam(sensors, monkeypatch):
+    bridge = sensors.Sensors()
+    assert bridge.subscriptions['/tf'] is sensors.qos_profile_sensor_data
+    clock = types.SimpleNamespace(nanoseconds=41)
+    bridge.get_clock = lambda: types.SimpleNamespace(now=lambda: clock)
+    assert bridge.clearance() == dict(stamp=None, scan_age=None, sectors=None)
+    message = types.SimpleNamespace(header=Header(), angle_min=0., angle_increment=np.pi / 180,
+                                    range_min=.1, range_max=12., ranges=[1.] * 360)
+    message.header.stamp.nanosec = 40
+    monkeypatch.setattr(bridge, 'transform_between', lambda *_: Transform().transform)
+    monkeypatch.setattr(sensors.time, 'monotonic', lambda: 10.)
+    bridge.on_scan(message)
+    monkeypatch.setattr(sensors.time, 'monotonic', lambda: 10.125)
+    bridge.on_scan(message)
+    packet = bridge.clearance()
+    assert packet['stamp'] == 40 and packet['scan_age'] == .125
+    assert packet['sectors']['front']['clearance_m'] == .8
+    assert 'ranges' not in packet and not bridge.colors
+    clock.nanoseconds = 300_000_040
+    assert bridge.clearance()['scan_age'] == pytest.approx(.30)
+    clock.nanoseconds = 0
+    assert bridge.clearance()['scan_age'] is None
+    clock.nanoseconds = 41
+    monkeypatch.setattr(bridge, 'transform_between', lambda *_: None)
+    header = Header()
+    header.stamp.nanosec = 41
+    bridge.on_scan(types.SimpleNamespace(**{**vars(message), 'header': header}))
+    assert bridge.clearance() == dict(stamp=41, scan_age=0., sectors=None)
+
+
 def test_scan_status_returns_native_scan_geometry_without_nonfinite_json_values(sensors):
     bridge = sensors.Sensors()
     message = types.SimpleNamespace(

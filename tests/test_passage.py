@@ -16,6 +16,7 @@ def make_session(execute=True):
     p.frame = dict(captured_at=10.05, scan_at=10.05, observation_id='one',
                    sectors={side: {'covered_bins': 18, 'clearance_m': .8}
                             for side in ('front', 'left', 'right', 'rear')})
+    p.update_scan(dict(stamp=1, scan_age=0., sectors=p.frame['sectors']), 10.05)
     p.observe(10.06)
     data = dict(session_id=p.id, worker='worker', seq=1, observation_id='one', action='forward')
     health = dict(ready=True, available_forward_mps=.07, odometry=dict(age_s=.02, pose=(0., 0., 0.), forward_mps=0.))
@@ -181,7 +182,7 @@ def test_step_fails_closed(fault):
     if fault == 'heartbeat':
         now = 10.25
     elif fault == 'stale_scan':
-        p.frame['scan_at'] -= .4
+        p.scan_at -= .4
     elif fault == 'incomplete':
         p.frame['sectors']['rear']['covered_bins'] = 17
     elif fault == 'obstacle':
@@ -221,10 +222,46 @@ def test_model_stall_finishes_one_step_and_requires_new_observation():
     for t in [10.2, 10.4, 10.6, 10.71]:
         p.beat('worker', t)
         p.frame.update(captured_at=t, scan_at=t)
+        p.update_scan(dict(stamp=int(t*100), scan_age=0., sectors=p.frame['sectors']), t)
         velocity = p.velocity(t, h)
     assert velocity == (0., 0.)
     with pytest.raises(ValueError):
         p.decide(dict(d, seq=2), 10.72)
+
+
+def test_independent_laser_has_no_camera_fallback_and_duplicate_scan_cannot_extend_motion():
+    p = Passage()
+    safe = {side: dict(covered_bins=18, clearance_m=.6) for side in ('front', 'left', 'right', 'rear')}
+    p.frame = dict(captured_at=10., scan_at=10., sectors=safe, observation_id='camera')
+    assert p.observe(10.01)['allowed_actions'] == ['stop']
+    packet = dict(stamp=50, sectors=safe, scan_age=.10)
+    p.update_scan(packet, 10.)
+    assert p.observe(10.04)['allowed_actions'] == ['stop', 'forward', 'left', 'right']
+    p.update_scan(dict(packet, scan_age=.01), 10.16)
+    assert p.status(10.16)['scan_age_s'] == pytest.approx(.26)
+    assert p.status(10.16)['sectors'] is None
+    assert p.observe(10.16)['allowed_actions'] == ['stop']
+    p.update_scan(dict(packet, stamp=51, sectors=dict(safe, rear=dict(covered_bins=18, clearance_m=.03))), 10.17)
+    assert 'rear' in p.status(10.18)['lidar_reason']
+    assert p.frame['sectors'] is safe
+    p.update_scan(packet, 10.19)
+    assert p.observe(10.19)['allowed_actions'] == ['stop']
+    p.update_scan(dict(packet, stamp=52), 10.20)
+    assert p.status(10.21)['lidar_reason'] == ''
+    p.update_scan({}, 10.22)
+    assert p.observe(10.23)['allowed_actions'] == ['stop']
+
+
+@pytest.mark.parametrize('fault', [dict(stamp=0), dict(scan_age=math.nan), dict(scan_age=-1),
+                                  dict(sectors=[]), dict(sectors={'front': 2}), dict(sectors=None)])
+def test_invalid_live_scan_cannot_be_replaced_by_image_or_model(fault):
+    p, d, h = make_session()
+    packet = dict(stamp=2, scan_age=0., sectors=p.frame['sectors'])
+    p.update_scan({**packet, **fault}, 10.07)
+    assert p.observe(10.075)['allowed_actions'] == ['stop']
+    p.decide(d, 10.08)
+    assert p.velocity(10.09, h) == (0., 0.)
+    assert p.action == 'stop' and p.status(10.09)['lidar_reason']
 
 
 @pytest.fixture
@@ -234,6 +271,38 @@ def gpu_module():
     worker = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(worker)
     return worker
+
+
+@pytest.mark.parametrize('kind', ['person', 'chair'])
+def test_same_picture_with_different_laser_clearance_changes_permissions(kind, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'ops'))
+    from evaluate_passage_scenes import scene
+
+    distant = scene(kind, 1)
+    near = scene(kind + '_near', 1)
+    assert distant['jpeg'] == near['jpeg'] and distant['task'] == near['task']
+    assert 'forward' in distant['allowed_actions']
+    assert near['allowed_actions'] == ['stop']
+
+
+def test_gpu_orders_only_permitted_directions_and_keeps_an_explicit_stop(gpu_module, monkeypatch):
+    import json
+    p, d, h = make_session()
+    p.sectors['rear']['clearance_m'] = 2.
+    p.sectors['left']['clearance_m'] = 1.
+    p.sectors['front']['clearance_m'] = .15
+    frame = dict(p.observe(10.065), jpeg='test', allowed_actions=['stop', 'right', 'forward'])
+    def reply(f, prompt, message, schema, tokens):
+        assert json.loads(message)['可选方向按净距从大到小'] == ['right', 'forward']
+        return dict(action='stop')
+    monkeypatch.setattr(gpu_module, 'vision_json', reply)
+    action = gpu_module.infer(frame)
+    assert action == 'stop'
+    p.decide(dict(d, action=action), 10.07)
+    assert p.velocity(10.08, h) == (0., 0.)
+    monkeypatch.setattr(gpu_module, 'vision_json', lambda *args: pytest.fail('invalid sector'))
+    frame['sectors']['right']['covered_bins'] = 12
+    assert gpu_module.infer(frame) == 'stop'
 
 
 def test_brief_heartbeat_outage_discards_pending_work_before_robot_deadline(gpu_module, monkeypatch, tmp_path):

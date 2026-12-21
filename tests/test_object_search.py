@@ -125,7 +125,7 @@ def test_patrol_proximity_does_not_exempt_sibling_obstacles():
     assert not terminal_clearance(f, sensors, BOX, d, 0.035, 10.05)
 
 
-def test_patrol_stops_for_localization_loss_person_and_old_scan():
+def test_patrol_waits_for_lidar_to_clear_and_stops_on_sensor_or_localization_loss():
     grid = RoomGrid(np.zeros((100, 100)), 0.05, [0, 0, 0])
     nav = SimpleNamespace(activate=lambda _: None, pose=(2.0, 2.0, 0), pose_at=10)
     p = Patrol(grid, 'run', nav)
@@ -136,12 +136,19 @@ def test_patrol_stops_for_localization_loss_person_and_old_scan():
         sectors={s: dict(covered_bins=18, clearance_m=1) for s in ('front', 'left', 'right', 'rear')},
     )
     h = dict(ready=True, available_forward_mps=0.04, odometry=dict(age_s=0.02, forward_mps=0, turn_rad_s=0))
-    assert p.velocity(10, ObjectSearch(), f, None, h, False) == (0.0, 0.1)
-    assert p.velocity(10.02, ObjectSearch(), f, None, h, True) == (0.0, 0.0)
-    p.blocked_at = None
-    assert p.velocity(10.3, ObjectSearch(), f, None, h, False) == (0.0, 0.0)
+    assert p.velocity(10, ObjectSearch(), f, None, h) == (0.0, 0.1)
+    f['sectors']['rear']['clearance_m'] = .05
+    assert p.velocity(10.02, ObjectSearch(), f, None, h) == (0.0, 0.0)
+    assert 'rear' in p.reason
+    f['sectors']['rear']['clearance_m'] = 1.
+    assert p.velocity(10.10, ObjectSearch(), f, None, h) == (0.0, 0.0)
+    nav.pose_at = f['scan_at'] = f['captured_at'] = 10.53
+    assert p.velocity(10.53, ObjectSearch(), f, None, h) == (0.0, 0.1)
+    assert p.velocity(10.54, ObjectSearch(), f, None, h, '视觉服务异常') == (0.0, 0.0)
+    assert p.velocity(10.82, ObjectSearch(), f, None, h) == (0.0, 0.0)
+    assert '雷达观测过期' in p.reason
     nav.pose = None
-    assert p.velocity(10.05, ObjectSearch(), f, None, h, False) == (0.0, 0.0)
+    assert p.velocity(10.83, ObjectSearch(), f, None, h) == (0.0, 0.0)
 
 
 def test_patrol_navigation_uses_live_speed_and_body_clearance():
@@ -166,9 +173,10 @@ def test_last_step_cancels_immediately_when_target_changes():
     p = Patrol(grid, 'run', nav)
     p.stage, p.final_until, p.final_box, p.final_dist = 'approach', 10.4, BOX, 0.4
     search = SimpleNamespace(phase='confirmed', anchor=OTHER, distance=0.4)
-    frame = dict(scan_at=10, captured_at=10)
+    frame = dict(scan_at=10, captured_at=10,
+                 sectors={s: dict(covered_bins=18, clearance_m=1) for s in ('front', 'left', 'right', 'rear')})
     health = dict(ready=True, available_forward_mps=0.04, odometry=dict(age_s=0.02))
-    assert p.velocity(10.1, search, frame, None, health, False) == (0.0, 0.0)
+    assert p.velocity(10.1, search, frame, None, health) == (0.0, 0.0)
     assert p.final_until == 0 and p.wait_since is None
 
 
@@ -186,13 +194,13 @@ def test_confirmed_distance_selects_standoff_short_step_or_stop(millimeters, sta
     frame = dict(scan_at=10, captured_at=10,
                  sectors={s: dict(covered_bins=18, clearance_m=1) for s in ('front', 'left', 'right', 'rear')})
     health = dict(ready=True, available_forward_mps=0.04, odometry=dict(age_s=0.02, forward_mps=0, turn_rad_s=0))
-    assert p.velocity(10.05, search, frame, sensors, health, False) == (0, 0)
+    assert p.velocity(10.05, search, frame, sensors, health) == (0, 0)
     assert p.stage == stage
     if stage == 'standoff':
         assert math.dist(p.goal, p.target_world) == pytest.approx(0.93)
     elif stage == 'approach':
-        assert p.velocity(10.10, search, frame, sensors, health, False) == (0.035, 0)
+        assert p.velocity(10.10, search, frame, sensors, health) == (0.035, 0)
         nav.pose = (2.021, 2, 0)
-        assert p.velocity(10.15, search, frame, sensors, health, False) == (0, 0)
+        assert p.velocity(10.15, search, frame, sensors, health) == (0, 0)
     else:
         assert p.final_until == 0

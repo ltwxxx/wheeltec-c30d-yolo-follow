@@ -149,18 +149,58 @@ def test_decode_scan_rejects_stale_missing_tf_and_inconsistent_grid():
         scan_overlay(grid, scan)
 
 
-def test_model_cannot_introduce_commands_and_virtual_rank_is_distinct():
+def test_model_cannot_introduce_commands_and_visual_class_is_advisory():
     verdict = dict(choice='A', scene='柜子', risk='blocked', reason='边界')
     with pytest.raises(ValueError):
         service.validate_verdict(dict(verdict, choice='forward'), ['hold', 'A'])
     with pytest.raises(ValueError):
         service.validate_verdict(dict(verdict, velocity=.5), ['hold', 'A'])
-    service.validate_verdict(verdict, ['hold', 'A'], virtual=True)
-    assert verdict['choice'] == 'A'
     service.validate_verdict(verdict, ['hold', 'A'])
-    assert verdict['choice'] == 'hold'
+    assert verdict['choice'] == 'A'
     with pytest.raises(ValueError):
         service.read_robot('/teleop/start')
+
+
+@pytest.mark.parametrize('risk', ['person', 'blocked', 'uncertain', 'none'])
+def test_review_separates_image_from_map_ranking_and_robot_clearance(monkeypatch, risk):
+    grid = lab()
+    result = propose(grid, [0., 0., 0.], np.zeros_like(grid.cells, bool), None, [])
+    result.update(virtual=False, lidar_reason='')
+    monkeypatch.setattr(service.http, 'open', lambda *a, **kw: BytesIO(
+        ('{"data":[{"id":"' + service.ENGINES[0][1] + '"}]}').encode()))
+    calls = []
+    def query(url, model, prompt, context, mime, picture, properties):
+        calls.append(mime)
+        if mime == 'jpeg':
+            return dict(scene='人和办公椅', risk=risk)
+        assert '人和办公椅' not in str(context) and 'risk' not in context
+        return dict(choice='A', reason='路线较短')
+    monkeypatch.setattr(service, 'query_model', query)
+    verdict = service.review(result, grid, 'image', {})
+    assert verdict['risk'] == risk and verdict['choice'] == 'A'
+    assert calls == ['jpeg', 'png']
+    result['lidar_reason'] = '车身附近有障碍：front'
+    assert service.review(result, grid, 'image', {})['choice'] == 'hold'
+    assert calls[-1] == 'jpeg'
+    result['virtual'] = True
+    assert service.review(result, grid, 'image', {})['choice'] == 'A'
+
+
+@pytest.mark.parametrize('change', [dict(scan_age_s=.251), dict(obstacle_source=None),
+                                    dict(lidar_reason='雷达覆盖不足：rear'), dict(lidar_reason=None)])
+def test_lidar_degradation_during_model_inference_revokes_live_choice(monkeypatch, change):
+    grid = lab()
+    clear = dict(scan_age_s=.08, obstacle_source='lidar', lidar_reason='', sectors={})
+    states = iter([clear, {**clear, **change}])
+    monkeypatch.setattr(service, 'stationary', lambda: dict(passage=next(states)))
+    monkeypatch.setattr(service, 'read_robot', lambda key: snapshot(grid) if key == '/room/map' else ('jpg', '1'))
+    stamps = iter([10, 20])
+    monkeypatch.setattr(service, 'read_scan', lambda _: (
+        {'stamp': next(stamps)}, [0, 0, 0], np.zeros_like(grid.cells, bool), .05))
+    monkeypatch.setattr(service, 'review', lambda *args: {'choice': 'A'})
+    result = service.analyze(dict(vision=True))
+    assert result['preview_only'] and result['verdict']['choice'] == 'hold'
+    assert result['verdict']['reason'] == result['lidar_reason'] != ''
 
 
 def test_stale_results_detect_changed_pixels_even_when_dimensions_are_unchanged():

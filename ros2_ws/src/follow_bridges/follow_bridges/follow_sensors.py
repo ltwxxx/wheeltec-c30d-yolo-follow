@@ -152,7 +152,9 @@ class Sensors(Node):
         self.navigation = None
         self.transforms = {}
         self.transform_received = {}
-        self.create_subscription(TFMessage, TRANSFORM_TOPIC, self.on_transform, 10)
+        # Only the latest dynamic pose can match a live scan. Do not queue retransmissions
+        # behind old /tf data. Static mounting transforms still need transient-local delivery.
+        self.create_subscription(TFMessage, TRANSFORM_TOPIC, self.on_transform, qos_profile_sensor_data)
         static_qos = QoSProfile(depth=100, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(TFMessage, "/tf_static", self.on_transform_static, static_qos)
         for kind, topic, callback in (
@@ -309,6 +311,18 @@ class Sensors(Node):
             return {"pose": pose, "laser_xy": origin, "axes": axes.tolist()}
         except (TypeError, ValueError, ArithmeticError):
             return None
+
+    def clearance(self):
+        """The newest body-frame sectors without camera pairing, map TF or image encoding."""
+        with self.lock:
+            scan, sectors = self.scan, self.navigation
+        if scan is None:
+            return {"stamp": None, "scan_age": None, "sectors": None}
+        stamp = stamp_ns(scan[2])
+        source_age = (self.get_clock().now().nanoseconds - stamp) * 1e-9
+        # Account for delivery backlog and for a frozen ROS clock independently.
+        age = max(time.monotonic() - scan[0], source_age) if source_age >= 0 else None
+        return {"stamp": stamp, "scan_age": age, "sectors": sectors}
 
     def scan_status(self):
         with self.lock:
@@ -489,7 +503,7 @@ def handler(sensors):
             if self.path == "/color.mjpg":
                 self.color_stream()
                 return
-            if self.path not in ("/frame", "/teleop-frame", "/scan", "/mapping_cloud", "/health"):
+            if self.path not in ("/frame", "/teleop-frame", "/scan", "/clearance", "/mapping_cloud", "/health"):
                 self.send_error(404)
                 return
             try:
@@ -501,6 +515,8 @@ def handler(sensors):
                                          allow_color_only=self.headers.get("X-Allow-Color-Only") == "1")
                 elif self.path == "/scan":
                     data = sensors.scan_status()
+                elif self.path == "/clearance":
+                    data = sensors.clearance()
                 elif self.path == "/mapping_cloud":
                     data = sensors.mapping_cloud()
                 else:
