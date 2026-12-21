@@ -7,7 +7,7 @@ from pathlib import Path
 from .runtime_paths import config_path
 
 VERSION = "2.3.4"
-TRIAL_BODY_CLEARANCE_M = 0.10
+TRIAL_BODY_CLEARANCE_M = 0.05  # Outside the turning circle, before the pulse and braking allowance.
 MAX_TELEOP_TURN_RAD_S = 1.0
 MAX_TELEOP_SPIN_RAD_S = 1.8
 

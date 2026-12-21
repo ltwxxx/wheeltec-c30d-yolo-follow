@@ -13,11 +13,12 @@ import struct
 import subprocess
 from collections import deque
 from follow_session import FollowSession
+from lab_mission import LabMission, candidates, map_picture, nav_path, scene_from, stationary
 from multimodal import Passage, TRIAL_SECONDS, TRIAL_STARTUP_SECONDS, TRIAL_SPEED_MPS, trial_clearance_reason
 from object_search import ObjectSearch
 from search_patrol import NavClient, Patrol, bridge as room_bridge, load_grid
 from teleop import OdomTrail, Teleop, VIDEO_TIMEOUT, drive_limits, drive_unavailable, preview_frames
-from follow_settings import SETTINGS, VERSION
+from follow_settings import SETTINGS, TRIAL_BODY_CLEARANCE_M, VERSION
 from runtime_paths import RESOURCE_ROOT, TEMPLATES_DIR, config_path
 import threading
 import time
@@ -63,6 +64,8 @@ nav_client = NavClient()
 patrol = None
 completed_patrol = None
 gpu_supports_search = False
+gpu_supports_lab = False
+lab_run = None
 latest_search_sensors = None
 floor_detector = None
 floor_detector_lock = threading.Lock()
@@ -160,7 +163,7 @@ def refresh_health():
         except (OSError, HTTPException, ValueError, RuntimeError) as exc:
             with lock:
                 control_link.update(ready=False, error=f'底盘控制桥不可用：{exc}')
-        health_wake.wait(.06 if passage.execute or teleop.token or time.monotonic() < teleop.tail_until else .5)
+        health_wake.wait(.06 if passage.execute or lab_active() or teleop.token or time.monotonic() < teleop.tail_until else .5)
         health_wake.clear()
 
 
@@ -285,6 +288,10 @@ def plan_tick(now):
                         if result:
                             passage.stop(now, result)
                             start_generation += 1
+                    elif lab_active():
+                        forward, turn = lab_run.tick(passage, health, now, perception_fault(now))
+                        if not lab_active():
+                            start_generation += 1
                     elif patrol and search.active(passage.id) and passage.execute and now-passage.heartbeat <= passage.link_timeout:
                         forward, turn = patrol.velocity(now, search, passage.motion_frame(), latest_search_sensors,
                                                         health, perception_fault(now))
@@ -300,6 +307,8 @@ def plan_tick(now):
                                 passage.finish_step(now, reason)
                         forward, turn = passage.velocity(now, health)
                 except Exception:
+                    if lab_active():
+                        lab_run.end(passage, now, '补图控制异常，已停车')
                     passage.stop(now, '多模态控制计算异常')
                     forward = turn = 0.
                 frame_at = (passage.frame or {}).get('captured_at', 0.)
@@ -339,9 +348,13 @@ def send_latest_command():
                 # A new return or a scan timeout can occur between planning and dispatch.
                 measured = (health_view(now).get('odometry') or {}).get('forward_mps')
                 limit, veto = passage.limit('forward' if forward else 'left' if turn > 0 else 'right', now, measured)
+                if lab_active():
+                    veto = veto or lab_run.guard(now) or perception_fault(now)
                 if veto or now - passage.heartbeat > passage.link_timeout:
                     forward = turn = 0.
-                    if patrol and search.active(passage.id):
+                    if lab_active():
+                        lab_run.end(passage, now, veto or '电脑连接中断')
+                    elif patrol and search.active(passage.id):
                         patrol.block(now, veto or '电脑连接中断')
                     else:
                         passage.finish_step(now, veto or '电脑连接中断')
@@ -643,6 +656,8 @@ def set_follow():
             with lock:
                 start_generation += 1
                 teleop.stop(time.monotonic(), '人工停止')
+                if lab_active():
+                    lab_run.end(passage, time.monotonic(), '人工停止')
                 passage.stop(time.monotonic(), '人工停止')
                 patrol_cancel()
                 search.begin(None, '')
@@ -722,6 +737,8 @@ def shutdown_host():
                 return {'error': '关机已在进行中'}, 409
             shutting_down = True
             teleop.stop(time.monotonic(), '准备关闭车载主机')
+            if lab_active():
+                lab_run.end(passage, time.monotonic(), '准备关闭车载主机')
             passage.stop(time.monotonic(), '准备关闭车载主机')
             patrol_cancel()
             search.begin(None, '')
@@ -817,6 +834,7 @@ def status():
                        backend='robot' if EDGE_MODEL else 'wsl', detect_ms=state['detect_ms'], version=VERSION,
                        teleop={'active': bool(teleop.token), 'reason': teleop.reason},
                        passage=passage.status(now), passage_commissioned=PASSAGE_COMMISSIONED,
+                       lab_mission=lab_status(now),
                        search=search.status() if search.active(passage.id) else None,
                        search_available=gpu_supports_search and now-passage.heartbeat <= 2,
                        search_commissioned=SEARCH_COMMISSIONED, patrol=patrol.status() if patrol else None,
@@ -883,6 +901,8 @@ def start_passage():
 @app.get('/passage/observation')
 def passage_observation():
     with lock:
+        if lab_active():
+            return lab_run.job or ({'error': '等待新的补图候选'}, 409)
         if passage.id and passage.id == brake_trial_id:
             return {'error': '现场短测由车端控制'}, 409
         try:
@@ -902,8 +922,8 @@ def passage_observation():
 
 @app.post('/passage/<operation>')
 def passage_worker(operation):
-    global gpu_supports_search
-    if operation not in ('heartbeat', 'decision', 'matches'):
+    global gpu_supports_search, gpu_supports_lab
+    if operation not in ('heartbeat', 'decision', 'matches', 'waypoint'):
         return {}, 404
     try:
         key = GPU_KEY_FILE.read_bytes().strip()
@@ -917,11 +937,22 @@ def passage_worker(operation):
     with lock:
         now = time.monotonic()
         if operation == 'heartbeat':
+            gpu_supports_lab = data.get('supports_lab') is True
+            if lab_active() and (not gpu_supports_lab or passage.worker != data['worker']
+                                 or now - passage.heartbeat > passage.link_timeout):
+                lab_run.end(passage, now, '补图服务连接中断，请重新启动')
             passage.beat(data['worker'], now)
             gpu_supports_search = data.get('supports_search') is True
             rtt = data.get('reply_ms')
             if type(rtt) in (int, float) and 0 <= rtt < 60000:
                 passage.reply_ms = round(rtt, 1)
+        elif operation == 'waypoint' or lab_active():
+            if operation != 'waypoint' or not lab_active():
+                return {'error': '补图会话只接收当前候选编号'}, 409
+            try:
+                lab_run.accept(passage, data, now)
+            except ValueError as exc:
+                return {'error': str(exc)}, 409
         elif passage.id and passage.id == brake_trial_id:
             return {'error': '现场短测不接受模型指令'}, 409
         elif operation == 'matches':
@@ -944,7 +975,7 @@ def passage_worker(operation):
             except (ValueError, TypeError) as exc:
                 return {'error': str(exc)}, 409
         return {'session_id': passage.id, 'reason': passage.reason, 'latency': passage.latency,
-                'static_search': search.active(passage.id) and not passage.execute}
+                'static_search': (search.active(passage.id) or lab_active()) and not passage.execute}
 
 
 @app.get('/search/photo/<session_id>/<observation_id>')
@@ -1214,6 +1245,146 @@ def lab_sensor_data(path):
         connection.close()
 
 
+def lab_active():
+    return lab_run is not None and lab_run.active(passage)
+
+
+def lab_status(now):
+    result = lab_run.status(passage, now) if lab_run else dict(active=False, stage='idle', reason='待机')
+    return dict(result, available=gpu_supports_lab and now - passage.heartbeat <= 2.,
+                trial_clearance_m=TRIAL_BODY_CLEARANCE_M,
+                commissioned=PASSAGE_COMMISSIONED, busy=bool(shutting_down or session.armed or passage.id
+                                                              or teleop.token or VIEW_ONLY))
+
+
+def lab_scene(blocked):
+    snapshot = room_bridge('map', timeout=.65)
+    requested = time.monotonic()
+    return scene_from(snapshot, lab_sensor_data('/scan'), blocked, requested)
+
+
+def advance_lab(run):
+    # Never hold the control lock over HTTP, graph search, image encoding or Nav2.
+    try:
+        scene = lab_scene(run.blocked)
+    except (OSError, HTTPException, RuntimeError, ValueError) as exc:
+        with lock:
+            if run.active(passage):
+                run.stable_since = None
+                if run.stage == 'drive':
+                    run.end(passage, time.monotonic(), '补图定位或扫描丢失')
+                elif run.stage == 'prepare':
+                    run.reason = str(exc)
+        return
+    with lock:
+        now = time.monotonic()
+        if not run.active(passage):
+            return
+        run.update(scene, now)
+        if run.stage not in ('prepare', 'plan') or run.guard(now) or run.still_since is None or now - run.still_since < .3:
+            return
+        if run.stage == 'prepare':
+            veto = passage.limit('forward', now, 0.)[1]
+            run.reason = veto or '核对连续定位和车头画面'
+            if (run.stable_since is None or now - run.stable_since < (.5 if not run.execute else 2.)
+                    or not 0 <= now - (passage.frame or {}).get('captured_at', 0.) < .35
+                    or veto):
+                return
+            visited = list(run.visited)
+            goal = None
+        elif run.stage == 'plan' and scene.at > run.since:
+            if not run.same_origin(scene):
+                run.end(passage, now, '地图或起点已变化，需重新选路')
+                return
+            if run.pending_path is not None:
+                if scene.at > run.planned_at and not passage.limit('forward', now, 0.)[1]:
+                    run.install(passage, scene, run.pending_path, now)
+                return
+            goal = run.goal['xy']
+        else:
+            return
+    if goal is not None:
+        path = nav_path(scene, goal)
+        with lock:
+            if run.active(passage) and run.stage == 'plan':
+                run.pending_path, run.planned_at = path, time.monotonic()
+        return
+    options, review, rejected = candidates(scene, run.bounds, run.blocked, visited)
+    picture = map_picture(scene, options)
+    with lock:
+        now = time.monotonic()
+        if (run.active(passage) and run.stage == 'prepare' and run.still_since is not None
+                and now - run.still_since >= .3 and now - scene.at < 1.5
+                and 0 <= now - (passage.frame or {}).get('captured_at', 0.) < .35):
+            run.rank(passage, scene, options, picture, review, rejected, now)
+
+
+def lab_worker():
+    while True:
+        with lock:
+            run = lab_run if lab_active() else None
+        if run:
+            try:
+                advance_lab(run)
+            except Exception as exc:
+                logging.getLogger(__name__).exception('Survey failed')
+                with lock:
+                    if run.active(passage):
+                        reason = str(exc) if isinstance(exc, ValueError) else '车端补图规划失败'
+                        run.end(passage, time.monotonic(), reason)
+        time.sleep(.06 if run else .2)
+
+
+@app.post('/lab/mission')
+def start_lab():
+    global lab_run, arm_id, start_generation
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) - {'revision', 'execute', 'bounds', 'blocked', 'start_status'}:
+        return {'error': '补图参数无效'}, 400
+    execute, revision = data.get('execute', False), data.get('revision')
+    bounds, blocked = data.get('bounds'), data.get('blocked', [])
+    if (type(execute) is not bool or not isinstance(revision, str) or not revision
+            or not isinstance(blocked, list) or len(blocked) > 12):
+        return {'error': '补图任务或地图无效'}, 400
+    for box in blocked + ([] if bounds is None else [bounds]):
+        if (not isinstance(box, list) or len(box) != 4
+                or not all(type(v) in (int, float) and -10000 <= v <= 10000 for v in box)
+                or box[0] >= box[2] or box[1] >= box[3]):
+            return {'error': '补图范围或禁入框无效'}, 400
+    with motion_lock:
+        with lock:
+            now = time.monotonic()
+            mark = data.get('start_status')
+            if not (isinstance(mark, list) and len(mark) == 3 and mark[0] == BOOT_MARKER
+                    and mark[2] == start_generation and type(mark[1]) in (float, int) and now-2.5 <= mark[1] <= now):
+                return {'error': '页面状态已更新'}, 409
+            status = lab_status(now)
+            if not EDGE_MODEL or status['busy'] or not status['available']:
+                return {'error': '请先停止已有会话，并等待电脑补图服务上线'}, 409
+            if execute:
+                if not PASSAGE_COMMISSIONED:
+                    return {'error': '实车停车验收未通过，仅允许静止联调'}, 409
+                health = health_view(now)
+                if (not health['ready'] or not stationary(health) or perception_fault(now)
+                        or passage.limit('forward', now, 0.)[1]):
+                    return {'error': '等待停稳、相机和雷达就绪'}, 409
+        try:
+            lease = actuator_request('POST', '/arm', {})['arm_id'] if execute else None
+            with lock:
+                now = time.monotonic()
+                passage.start('3090 自主补图', execute, now)
+                search.begin(None, '')
+                lab_run = LabMission(passage, revision, bounds, blocked, now)
+                arm_id = lease
+                start_generation += 1
+                health_wake.set()
+                return lab_status(now)
+        except (ValueError, RuntimeError, KeyError, HTTPException, OSError) as exc:
+            if execute:
+                actuator_request('POST', '/stop', {})
+            return {'error': str(exc)}, 409
+
+
 @app.get('/lab')
 def lab_page():
     return render_template('lab_mapper.html') if EDGE_MODEL else ('', 404)
@@ -1361,4 +1532,6 @@ if __name__ == '__main__':
         if EDGE_MODEL and hasattr(socket, 'SO_PEERCRED'):
             threading.Thread(target=listen_brake_trial, daemon=True).start()
     threading.Thread(target=control_loop, daemon=True).start()
+    if EDGE_MODEL and not VIEW_ONLY:
+        threading.Thread(target=lab_worker, daemon=True).start()
     app.run(host='127.0.0.1', port=VIEWER_PORT, threaded=True)

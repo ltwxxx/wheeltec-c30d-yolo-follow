@@ -45,11 +45,10 @@ def turn_error(desired, angle):
 
 
 def terminal_clearance(frame, sensors, box, distance, speed, now):
-    for side, sector in (frame.get('sectors') or {}).items():
-        if sector.get('covered_bins') != 18 or sector.get('clearance_m') is None:
-            return False
-        if sector['clearance_m'] < (0.10 if side != 'front' else 0.12):
-            return False
+    # Same body envelope as transit. Target association and surface standoff are separate.
+    limit, veto = automatic_limit('forward', frame.get('sectors'), now - frame.get('scan_at', 0.), speed)
+    if veto or speed > limit:
+        return False
     if (
         set(frame.get('sectors') or {}) != {'front', 'rear', 'left', 'right'}
         or sensors is None

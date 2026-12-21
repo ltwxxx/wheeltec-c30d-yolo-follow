@@ -118,9 +118,14 @@ def test_room_and_forbidden_masks_cover_robot_radius_and_observations():
 def test_patrol_proximity_does_not_exempt_sibling_obstacles():
     sensors = evidence(10, 400)
     sectors = {side: dict(covered_bins=18, clearance_m=0.5) for side in ('front', 'right', 'left', 'rear')}
-    f = dict(sectors=sectors, captured_at=10)
+    f = dict(sectors=sectors, captured_at=10, scan_at=10)
     d = 0.4 - 0.0244
     assert terminal_clearance(f, sensors, BOX, d, 0.035, 10.05)
+    sectors['left']['clearance_m'] = .09
+    assert terminal_clearance(f, sensors, BOX, d, 0.035, 10.05)
+    sectors['left']['clearance_m'] = .05
+    assert not terminal_clearance(f, sensors, BOX, d, 0.035, 10.05)
+    sectors['left']['clearance_m'] = .5
     sensors.lidar.points[0] = [0.74, 0.15, 0.3]
     assert not terminal_clearance(f, sensors, BOX, d, 0.035, 10.05)
 

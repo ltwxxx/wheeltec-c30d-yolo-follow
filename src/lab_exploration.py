@@ -110,7 +110,7 @@ def _visible(free, starts, ends):
     return visible
 
 
-def _bounds(grid, bounds):
+def bounds_mask(grid, bounds):
     if bounds is None:
         return np.ones_like(grid.cells, bool)
     if (not isinstance(bounds, list) or len(bounds) != 4 or
@@ -147,11 +147,11 @@ def plan(grid, pose, hits=None, bounds=None, blocked=(), *, review=False):
     if not isinstance(blocked, (tuple, list)) or len(blocked) > 12:
         raise ValueError('禁入框数量超限')
     for box in blocked:
-        free &= ~_bounds(grid, box)
+        free &= ~bounds_mask(grid, box)
     clear = clearance_field(grid, free, pose)
     radius = required_spacing(res)
     allowed = clear > radius
-    border = (grid.cells < 0) & ndimage.binary_dilation(free) & _bounds(grid, bounds)
+    border = (grid.cells < 0) & ndimage.binary_dilation(free) & bounds_mask(grid, bounds)
     labels, _ = ndimage.label(border, structure=np.ones((3, 3)))
     sizes = np.bincount(labels.ravel())
     groups = np.flatnonzero(sizes >= max(3, round(.25 / res)))

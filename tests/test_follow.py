@@ -645,7 +645,7 @@ def test_supervised_step_expires_and_rejects_model_decisions_and_replays(viewer,
     mark = [viewer.BOOT_MARKER,100.,viewer.start_generation]
     with pytest.raises(ValueError):
         viewer.supervised_brake_step(mark, .25)
-    sectors['front'].update(clearance_m=.10, trial_forward_travel_m=.8)
+    sectors['front'].update(clearance_m=.05, trial_forward_travel_m=.8)
     with pytest.raises(ValueError):
         viewer.supervised_brake_step(mark)
     sectors['front']['clearance_m'] = .18
@@ -710,6 +710,34 @@ def test_other_page_can_stop_and_origin_is_restricted(viewer):
     assert client.post('/follow', json={'target': None}, headers={'X-Follow-Page': 'b'*36}).status_code == 200
     assert not viewer.session.armed
     assert client.post('/follow', json={'target': None}, headers={'Origin': 'https://unrelated.example'}).status_code == 403
+
+
+def test_lab_mission_never_arms_on_rehearsal_and_ignores_late_results(viewer, monkeypatch):
+    client = viewer.app.test_client()
+    worker = 'w' * 32
+    viewer.GPU_KEY_FILE = viewer.SHUTDOWN_KEY_FILE
+    key = {'X-GPU-Key': 'x' * 48}
+    calls = []
+    monkeypatch.setattr(viewer, 'actuator_request', lambda method, path, payload: calls.append(path))
+    monkeypatch.setattr(viewer, 'PASSAGE_COMMISSIONED', False)
+    mark = client.get('/status').json['start_status']
+    request = dict(revision='lab', start_status=mark)
+    assert client.post('/lab/mission', json=request).status_code == 409
+    beat = dict(worker=worker, supports_lab=True)
+    assert client.post('/passage/heartbeat', json=beat, headers=key).status_code == 200
+    for extra in [dict(virtual=True), dict(execute='false'), dict(blocked=[None]), dict(goal=[0., 0.])]:
+        assert client.post('/lab/mission', json=dict(request, **extra)).status_code == 400
+    assert client.post('/lab/mission', json=dict(request, execute=True)).status_code == 409
+    res = client.post('/lab/mission', json=request)
+    assert res.status_code == 200 and res.json['active'] and not res.json['execute']
+    assert not calls and client.get('/passage/observation').status_code == 409
+    assert client.post('/lab/mission', json=request).status_code == 409
+    payload = dict(worker=worker, session_id=viewer.passage.id, action='forward')
+    assert client.post('/passage/decision', json=payload, headers=key).status_code == 409
+    assert client.post('/follow', json={'target': None}).status_code == 200
+    assert client.post('/passage/waypoint', json=payload, headers=key).status_code == 409
+    assert client.post('/lab/mission', json=request).status_code == 409
+    assert calls == ['/stop'] and client.get('/status').json['lab_mission']['reason'] == '人工停止'
 
 
 def test_passage_api_interlocks_and_shared_stop(viewer, tmp_path):

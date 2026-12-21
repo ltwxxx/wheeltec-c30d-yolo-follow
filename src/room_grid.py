@@ -80,11 +80,13 @@ class RoomGrid:
         h, w = self.cells.shape
         return 0 <= x < w and 0 <= y < h and self.clear[y, x] > required_spacing(self.res)
 
-    def safe_segment(self, start, end):
+    def safe_segment(self, start, end, *, extra_m=0.):
         """Check the swept circle at the actual poses, including between grid centres."""
         start, end = np.asarray(start[:2]), np.asarray(end[:2])
         low, high = np.minimum(start, end), np.maximum(start, end)
-        radius = BODY_RADIUS_M + AUTO_CLEARANCE_M
+        if not math.isfinite(extra_m) or extra_m < 0:
+            return False
+        radius = BODY_RADIUS_M + AUTO_CLEARANCE_M + extra_m
         x0, y0 = self.cell(np.nextafter(low - radius, -np.inf))
         x1, y1 = self.cell(high + radius)
         h, w = self.cells.shape

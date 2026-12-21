@@ -27,7 +27,7 @@ while true; do
         fi
     fi
 
-    for script in follow_sensors.py follow_actuator.py follow_settings.py follow_settings.json runtime_paths.py battery_state.py lidar_geometry.py room_grid.py lab_mjcf.py room_navigation.py wheeltec-camera-fastdds.xml; do
+    for script in follow_sensors.py follow_actuator.py follow_settings.py follow_settings.json runtime_paths.py battery_state.py lidar_geometry.py room_grid.py lab_mjcf.py lab_nav.py room_navigation.py wheeltec-camera-fastdds.xml; do
         if ! docker exec "$container" test -s "/tmp/$script"; then
             docker cp "$assets/$script" "$container:/tmp/$script"
         fi

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_ros_sensor_bridge_copies_stay_in_sync():
-    for name in ('follow_sensors.py', 'follow_actuator.py', 'lab_geometry.py'):
+    for name in ('follow_sensors.py', 'follow_actuator.py', 'lab_geometry.py', 'follow_settings.py'):
         source = ROOT / 'src/follow_bridges' / name
         active = ROOT / 'ros2_ws/src/follow_bridges/follow_bridges' / name
         assert source.read_bytes() == active.read_bytes()
@@ -57,6 +57,8 @@ def test_release_checksums_and_standalone_runtime(tmp_path):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.extractfile(member).read())
     assert (runtime / 'lab_mjcf.py').is_file()
+    for name in ('lab_nav.py', 'lab_exploration.py', 'lab_mission.py'):
+        assert (runtime / name).is_file()
     assert (runtime / 'templates/lab_mapper.html').is_file()
     assert (runtime / 'follow_bridges/lab_geometry.py').is_file()
     assert (runtime / 'ops/prepare_wheeltec_ekf.py').is_file()
@@ -69,6 +71,7 @@ def test_release_checksums_and_standalone_runtime(tmp_path):
     assert 'color_width:=640 color_height:=480 color_fps:=30' in boot
     assert 'depth_width:=640 depth_height:=480 depth_fps:=30' in boot
     assert camera_profile in (runtime / 'ops/deploy-on-robot.sh').read_text(encoding='utf-8')
+    assert 'lab_nav.py' in boot and 'lab_nav.py' in (runtime / 'ops/deploy-on-robot.sh').read_text(encoding='utf-8')
     for line in (runtime / 'SHA256SUMS').read_text().splitlines():
         digest, name = line.split('  ', 1)
         assert hashlib.sha256((runtime / name).read_bytes()).hexdigest() == digest
@@ -112,12 +115,17 @@ assert '雷达避障' in response.get_data(as_text=True)
 assert app.test_client().get('/status').json['passage']['obstacle_source'] == 'lidar'
 from multimodal import Passage
 from room_grid import BODY_RADIUS_M
+from follow_settings import TRIAL_BODY_CLEARANCE_M
+from follow_bridges.follow_settings import TRIAL_BODY_CLEARANCE_M as ROS_TRIAL_CLEARANCE
 from follow_bridges.lidar_geometry import sector_clearances
 from types import SimpleNamespace as Obj
 tf = Obj(rotation=Obj(x=0., y=0., z=0., w=1.), translation=Obj(x=0., y=0., z=0.))
 scan = Obj(ranges=[.25], angle_min=0., angle_increment=.01, range_min=.02, range_max=12.)
 gap = sector_clearances(scan, tf)['front']['clearance_m']
 assert gap == Passage().status(1.)['auto_clearance_m'] == .05
+assert TRIAL_BODY_CLEARANCE_M == ROS_TRIAL_CLEARANCE == gap
+assert app.test_client().get('/status').json['lab_mission']['trial_clearance_m'] == gap
+assert b'id="xp-rehearse"' in lab.data and b'id="xp-drive" disabled' in lab.data
 assert BODY_RADIUS_M + gap == .25
 assert b'http://127.0.0.1:8771/plan' in lab.data
 assert b'id="object-detect"' in response.data

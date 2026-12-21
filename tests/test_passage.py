@@ -41,7 +41,7 @@ def test_lidar_trial_travel_uses_swept_circle_in_base_frame():
     scan = Obj(ranges=[.34, .31], angle_min=0., angle_increment=math.pi / 2, range_min=.02, range_max=12.)
     tf = Obj(rotation=Obj(x=0., y=0., z=0., w=1.), translation=Obj(x=.03, y=0., z=0.))
     sectors = sector_clearances(scan, tf)
-    assert sectors['front']['trial_forward_travel_m'] == pytest.approx(.07, abs=.0011)
+    assert sectors['front']['trial_forward_travel_m'] == pytest.approx(.12, abs=.0011)
     scan.ranges[0] = math.inf
     assert sector_clearances(scan, tf)['front']['trial_forward_travel_m'] is None
 
@@ -102,17 +102,17 @@ def test_trial_reports_unconfirmed_stop_on_lost_feedback():
 
 
 @pytest.mark.parametrize('side', ['front', 'left', 'right', 'rear'])
-def test_ten_centimetre_trial_stops_at_any_side_or_short_stopping_distance(side):
+def test_five_centimetre_trial_stops_at_any_side_or_short_stopping_distance(side):
     p, _, health = make_session()
     f = p.frame
     health['odometry']['forward_mps'] = 0.
     for sector in f['sectors'].values():
-        sector['clearance_m'] = .11
+        sector['clearance_m'] = .09
     f['sectors']['front']['trial_forward_travel_m'] = .50
     p.action, p.until = 'forward', 10.47
     assert p.velocity(10.08, health, trial_speed=.04) == (.04, 0.)
     assert not clearance_reason('forward', f['sectors'])
-    f['sectors'][side]['clearance_m'] = .10
+    f['sectors'][side]['clearance_m'] = .05
     assert p.velocity(10.09, health, trial_speed=.04) == (0., 0.)
     assert p.action == 'stop'
     f['sectors'][side]['clearance_m'] = .11
@@ -283,6 +283,31 @@ def test_same_picture_with_different_laser_clearance_changes_permissions(kind, m
     assert distant['jpeg'] == near['jpeg'] and distant['task'] == near['task']
     assert 'forward' in distant['allowed_actions']
     assert near['allowed_actions'] == ['stop']
+
+
+def test_gpu_survey_constrains_response_and_only_extends_stationary_timeout(gpu_module, monkeypatch):
+    import base64
+    from io import BytesIO
+    from PIL import Image
+
+    buf = BytesIO()
+    Image.new('RGB', (20, 16)).save(buf, format='PNG')
+    image = base64.b64encode(buf.getvalue()).decode()
+    frame = dict(candidates=[dict(id='A'), dict(id='C')], chart=image, jpeg=image, review=True)
+    replies = iter(['{"choice":"C"}', '{"choice":"B"}', '{"choice":"A","action":"forward"}'])
+
+    def request(url, data, timeout):
+        assert ':11438/' in url and '8b' in data['model']
+        assert timeout == (75 if frame.get('static_survey') else 38)
+        schema = data['response_format']['json_schema']['schema']
+        assert schema['properties']['choice']['enum'] == ['A', 'C', 'hold']
+        return {'choices': [{'message': {'content': next(replies)}}]}
+
+    monkeypatch.setattr(gpu_module, 'request', request)
+    assert gpu_module.select_waypoint(frame) == 'C'
+    frame['static_survey'] = True
+    assert gpu_module.select_waypoint(frame) == 'hold'
+    assert gpu_module.select_waypoint(frame) == 'hold'
 
 
 def test_gpu_orders_only_permitted_directions_and_keeps_an_explicit_stop(gpu_module, monkeypatch):

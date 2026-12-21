@@ -1,10 +1,21 @@
-<section id="explore" aria-label="AI 补图演练" class="panel">
+<section id="explore" aria-label="AI 补图演练与车端任务" class="panel">
+  <div class="xp-head xp-mission">
+    <div>
+      <div class="xp-controls"><h2>3090 自主补图</h2><span class="pill" id="xp-stage">连接中</span></div>
+      <div id="xp-outcome" role="status">正在检查车端任务</div>
+      <p id="xp-gate">车身保护圈外保留 5 cm，另计制动余量。</p>
+    </div>
+    <div class="xp-controls">
+      <button id="xp-rehearse" class="primary" disabled>静止联调</button>
+      <button id="xp-drive" disabled>实车补图</button>
+      <button id="xp-stop" class="danger">停止实车任务</button>
+    </div>
+  </div>
   <div class="xp-head">
     <div><h2>AI 补图演练</h2><p>仅预览 · 不向底盘发送行驶指令</p></div>
     <div class="xp-controls">
       <button id="xp-run" class="primary">3090 分析</button>
       <button id="xp-refresh">重算路线</button>
-      <button id="xp-stop" class="danger">停止实车任务</button>
     </div>
   </div>
   <div class="xp-body">
@@ -36,7 +47,7 @@
         <button id="xp-back" disabled>模拟返回</button>
         <span id="xp-progress"></span>
       </div>
-      <div id="xp-status" role="status" aria-live="polite">在地图上拖动框选可限定目标范围。禁入框只约束本次预览。</div>
+      <div id="xp-status" role="status" aria-live="polite">框选补扫区或禁入区后再启动任务。已启动的任务沿用启动时的范围。</div>
       <div class="xp-vision">
         <div class="xp-row"><b id="xp-engine">模型复核</b><span class="pill" id="xp-choice">未运行</span></div>
         <div class="xp-scene"><img id="xp-frame" alt="本次模型查看的车头照片" hidden>
@@ -53,6 +64,10 @@
   .xp-head,.xp-controls,.xp-row,.xp-filters,.xp-key,.xp-play,.xp-auto{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .xp-head,.xp-row{justify-content:space-between}
   .xp-head{padding:14px 18px;border-bottom:1px solid var(--line)}
+  .xp-mission{background:#edf5ed;gap:12px}
+  .xp-mission>div:first-child{flex:1 1 320px;min-width:0}
+  #xp-outcome{font-size:14px;line-height:1.6;margin:6px 0 3px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+  #xp-stage{background:#d7eadb;color:#195847;font-size:12px}
   .xp-head h2{font-size:21px}.xp-head p,.xp-counts,.xp-results small,.xp-auto{color:var(--muted);font-size:12px}
   .xp-body{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(320px,1fr)}
   .xp-map{background:#142522;color:white;display:flex;flex-direction:column;min-width:0}
@@ -278,7 +293,41 @@ document.addEventListener('DOMContentLoaded',()=>{
   el('virtual').onchange=()=>{abort();run(false);};
   el('run').onclick=()=>run(true);el('refresh').onclick=()=>run(false);
   el('auto').onchange=()=>{if(el('auto').checked)run(true);else abort();};
+  const stages={idle:'待机',prepare:'核对定位',rank:'3090 选点',plan:'Nav2 复核',drive:'行驶中',done:'已完成',stopped:'已停止'};
+  let missionMark=null,starting=false;
+  function showMission(s){
+    const m=s?.lab_mission;
+    missionMark=s?.start_status;
+    text('stage',m?((m.active&&!m.execute?'静止 · ':'')+stages[m.stage]):'离线');
+    const facts=[m?.reason||'未收到车端状态',m?.choice&&'观察位 '+m.choice,
+      m?.distance_m>0&&'规划 '+m.distance_m.toFixed(2)+' m',m?.infer_ms&&'推理 '+m.infer_ms+' ms',
+      m?.rejected&&'排除 '+m.rejected+' 条路线',m?.execute&&'已到达 '+m.stops+' 处'];
+    text('outcome',facts.filter(Boolean).join(' · '));
+    const wait=!m?.available?'等待电脑补图服务':m.busy?'任务进行中':el('virtual').checked?'请关闭模拟起点':
+      drifting?'请先复核定位':mapData?.mode!=='mapping'?'等待 SLAM 建图':'';
+    const gate=m?.commissioned?'实车最多 3 个观察位，需现场看护':'实车停车未验收，仅开放静止联调';
+    text('gate',[wait,gate,'车身净距 5 cm，另计制动余量'].filter(Boolean).join(' · '));
+    el('rehearse').disabled=starting||!!wait;
+    el('drive').disabled=starting||!!wait||!m?.commissioned||Date.now()-lastFix>800;
+  }
+  async function startMission(execute){
+    if(starting||!missionMark||el('virtual').checked||drifting||!mapData)return;
+    starting=true;el('drive').disabled=el('rehearse').disabled=true;
+    el('auto').checked=false;abort();pause();
+    try{
+      const res=await fetch('/lab/mission',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({execute,start_status:missionMark,revision:mapData.revision,bounds,blocked:zones}),
+        signal:AbortSignal.timeout(3500)});
+      const result=await res.json();
+      if(!res.ok){notice(result.error||'未能开始补图',true);return;}
+      notice('已提交车端任务。下方预览独立计算，实车以顶部任务状态为准。');
+    }catch{notice('未收到启动回执，请核对车端状态。',true);}
+    finally{starting=false;checkHeading();}
+  }
+  el('rehearse').onclick=()=>startMission(false);
+  el('drive').onclick=()=>startMission(true);
   el('stop').onclick=async()=>{
+    missionMark=null;el('drive').disabled=el('rehearse').disabled=true;
     el('auto').checked=false;clear();notice('正在请求车端停止…',true);
     try{
       const r=await fetch('/follow',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"target":null}'});
@@ -303,13 +352,14 @@ document.addEventListener('DOMContentLoaded',()=>{
   }
   async function checkHeading(){
     if(checking)return;
-    if(document.hidden||!activeSession||Date.now()-lastFix>1200){samples=[];return;}
+    if(document.hidden){samples=[];return;}
     checking=true;
     const id=activeSession;
     try{
       const res=await fetch('/status',{cache:'no-store',signal:AbortSignal.timeout(1600)});
       const s=await res.json(),a=s.actuator,o=a.odometry,fix=scanData?.mapping?.pose;
-      if(!res.ok||id!==activeSession||!fix||!o.pose||o.age_s>.6||scanData.scan_age>.45||
+      showMission(res.ok?s:null);
+      if(!activeSession||Date.now()-lastFix>1200||!res.ok||id!==activeSession||!fix||!o.pose||o.age_s>.6||scanData.scan_age>.45||
          [o,a.sent].some(v=>Math.abs(v.forward_mps)>.001||Math.abs(v.turn_rad_s)>.001)){
         samples=[];return;
       }
@@ -324,7 +374,7 @@ document.addEventListener('DOMContentLoaded',()=>{
         drifting=false;el('drift').hidden=true;
         if(!el('virtual').checked)notice('朝向已趋于稳定，可以重新分析。');
       }
-    }catch{samples=[];}finally{checking=false;}
+    }catch{samples=[];showMission(null);}finally{checking=false;}
   }
   function watch(){
     if(document.hidden)return;
@@ -357,7 +407,7 @@ document.addEventListener('DOMContentLoaded',()=>{
     }
     if(el('auto').checked&&(!drifting||el('virtual').checked)&&!pending&&(stale||!plan)&&now-lastFix<1200&&now>nextTry&&now-lastAttempt>10000)run(true);
   }
-  setInterval(watch,650);setInterval(checkHeading,2000);
+  setInterval(watch,650);setInterval(checkHeading,1000);checkHeading();
   window.addEventListener('pagehide',()=>{abort();el('auto').checked=false;});
 });
 </script>
