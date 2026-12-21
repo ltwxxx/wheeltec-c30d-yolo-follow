@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_ros_sensor_bridge_copies_stay_in_sync():
-    for name in ('follow_sensors.py', 'lab_geometry.py'):
+    for name in ('follow_sensors.py', 'follow_actuator.py', 'lab_geometry.py'):
         source = ROOT / 'src/follow_bridges' / name
         active = ROOT / 'ros2_ws/src/follow_bridges/follow_bridges' / name
         assert source.read_bytes() == active.read_bytes()
@@ -59,6 +59,8 @@ def test_release_checksums_and_standalone_runtime(tmp_path):
     assert (runtime / 'lab_mjcf.py').is_file()
     assert (runtime / 'templates/lab_mapper.html').is_file()
     assert (runtime / 'follow_bridges/lab_geometry.py').is_file()
+    assert (runtime / 'ops/prepare_wheeltec_ekf.py').is_file()
+    assert 'ops/prepare_wheeltec_ekf.py' in (runtime / 'ops/deploy-on-robot.sh').read_text(encoding='utf-8')
     camera_profile = 'wheeltec-camera-fastdds.xml'
     profile = ET.parse(runtime / camera_profile)
     assert int(profile.findtext('.//{*}segment_size')) >= 640 * 480 * 3

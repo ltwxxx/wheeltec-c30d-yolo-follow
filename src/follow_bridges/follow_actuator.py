@@ -69,9 +69,24 @@ class Actuator(Node):
     def on_battery_voltage(self, message):
         voltage = float(message.data)
         with self.lock:
-            self.battery_sample = ((time.monotonic(), voltage)
-                                   if math.isfinite(voltage) and voltage > 0 else None)
-            self.battery.observe(voltage, time.monotonic())
+            now = time.monotonic()
+            self.battery_sample = (now, voltage) if math.isfinite(voltage) and 0 < voltage < 30 else None
+            self.battery.observe(voltage, now)
+            if not self.battery.latched or (self.manual and not SETTINGS.teleop_low_voltage_protection):
+                return
+            # Recovery must never make commands from before the stop valid again.
+            if self.arm_id or self.active:
+                self.arm_id = None
+                self.manual = False
+                self._zero(now)
+                self.stop_reason = self.battery.status(now)["reason"]
+            if (self.battery_sample and voltage >= SETTINGS.battery_slow_v
+                    and self.odometry and 0 <= now - self.odometry[0] <= .25
+                    and abs(self.odometry[1]) < .001 and abs(self.odometry[2]) < .001
+                    and self.battery.status(now)["recoverable"]):
+                # Clear only the voltage latch. Starting motion still needs a fresh /arm.
+                self.battery.arm(now)
+                self.stop_reason = "电压已恢复，等待新任务"
 
     def on_odometry(self, message):
         v = float(message.twist.twist.linear.x)

@@ -85,6 +85,43 @@ def test_voltage_latch_stops_rotation_as_well_as_translation(actuator):
     assert bridge.publisher.messages[-1] == (0., 0.)
 
 
+def test_recovered_voltage_clears_stop_without_restoring_any_automatic_commands(actuator):
+    bridge, clock = actuator
+    old = bridge.arm()
+    request = dict(active=True, arm_id=old, plan_at=clock[0], forward_mps=.04, turn_rad_s=.1)
+    bridge.accept(request)
+
+    def samples(voltage, count, *, moving=False, stale=False):
+        for _ in range(count):
+            clock[0] += .1
+            bridge.odometry = (clock[0] - (1. if stale else 0.), .02 if moving else 0., 0.)
+            bridge.on_battery_voltage(types.SimpleNamespace(data=voltage))
+            bridge.tick()
+
+    samples(10.3, 50)
+    assert bridge.battery.latched and not bridge.active and bridge.arm_id is None
+    samples(11.2, 42)
+    assert bridge.battery.latched
+    samples(10.7, 15)
+    samples(11.2, 45)
+    assert bridge.battery.latched
+    samples(11.2, 20, moving=True)
+    samples(11.2, 10, stale=True)
+    assert bridge.battery.latched
+    samples(float('nan'), 1)
+    assert bridge.battery.latched
+    samples(11.2, 2)
+    assert not bridge.battery.latched and not bridge.active and bridge.arm_id is None
+    assert bridge.publisher.messages[-1] == (0., 0.)
+    with pytest.raises(RuntimeError, match='指令已失效'):
+        bridge.accept(dict(request, plan_at=clock[0]))
+    new = bridge.arm()
+    assert new != old
+    bridge.accept(dict(request, arm_id=new, plan_at=clock[0]))
+    bridge.tick()
+    assert bridge.publisher.messages[-1] == (.04, .1)
+
+
 def test_stale_battery_or_odometry_cannot_report_ready_or_allow_motion(actuator):
     bridge, clock = actuator
     assert bridge.health()['ok']

@@ -83,7 +83,7 @@ cp templates/*.html "$runtime/templates/"
 cp models/osnet_x0_25.onnx models/osnet_x0_25.json models/OSNET-LICENSE "$runtime/models/"
 install -d "$runtime/models/yolo26n-crumpled-paper"
 install -m 0644 models/yolo26n-crumpled-paper/{best.onnx,model.json} "$runtime/models/yolo26n-crumpled-paper/"
-cp ops/record_validation.py ops/run_brake_step.py ops/wheeltec-follow-edge.service "$runtime/ops/"
+cp ops/record_validation.py ops/run_brake_step.py ops/prepare_wheeltec_ekf.py ops/wheeltec-follow-edge.service "$runtime/ops/"
 cp SHA256SUMS "$runtime/release-$release.sha256"
 cp ops/wheeltec-follow-edge.service "$HOME/.config/systemd/user/wheeltec-follow-edge.service"
 python3 - <<'PY'
