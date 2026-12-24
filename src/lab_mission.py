@@ -1,7 +1,8 @@
 """Vehicle-owned SLAM survey. Only a waypoint ID crosses the GPU trust boundary."""
 
 import base64
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 from io import BytesIO
 import json
 import math
@@ -10,8 +11,10 @@ import subprocess
 
 import numpy as np
 from PIL import Image, ImageDraw
+from scipy import ndimage
 
-from lab_exploration import bounds_mask, decode_grid, propose, scan_overlay
+from lab_exploration import (PREFERRED_SPACING_M, bounds_mask, decode_grid, propose,
+                             scan_overlay, survey_wall_margin)
 from multimodal import MAX_SCAN_AGE
 from room_grid import RoomGrid, required_spacing
 
@@ -36,8 +39,7 @@ class Scene:
 
     @property
     def extra(self):
-        # The lab simulator extrudes a one-cell wall to at least 8 cm.
-        return max(0., (.08 - self.grid.res) / 2)
+        return survey_wall_margin(self.grid.res)
 
     def clear(self, start, end):
         return self.masked.safe_segment(start, end, extra_m=self.extra)
@@ -77,7 +79,7 @@ def checked_path(scene, path, goal):
 
 
 def candidates(scene, bounds, blocked, visited):
-    result = propose(scene.grid, scene.pose, scene.hits, bounds, blocked)
+    result = propose(scene.grid, scene.pose, scene.hits, bounds, blocked, survey=True)
     eligible = []
     for c in result['candidates']:
         if any(math.dist(c['xy'], old) < .45 for old in visited):
@@ -112,9 +114,27 @@ def map_picture(scene, options):
     return base64.b64encode(data.getvalue()).decode()
 
 
+def navigation_mask(scene, goal):
+    """Prefer the same wide corridors used for ranking, including on the Nav2 leg."""
+    grid = scene.masked
+    allowed = grid.clear > required_spacing(grid.res) + scene.extra
+    start, end = grid.cell(scene.pose)[::-1], grid.cell(goal)[::-1]
+    for y, x in (start, end):
+        if not (0 <= y < allowed.shape[0] and 0 <= x < allowed.shape[1] and allowed[y, x]):
+            return None
+    wide = allowed & (grid.clear > PREFERRED_SPACING_M)
+    # Endpoints are already checked against the full mandatory margin.
+    wide[start] = wide[end] = True
+    components, _ = ndimage.label(wide)
+    return wide if components[start] == components[end] else allowed
+
+
 def nav_path(scene, goal):
     grid = scene.masked
-    mask = np.where(grid.clear > required_spacing(grid.res) + scene.extra, 0, 100).astype('uint8')
+    allowed = navigation_mask(scene, goal)
+    if allowed is None:
+        return []
+    mask = np.where(allowed, 0, 100).astype('uint8')
     # Humble NavFn uses round((world - origin) / resolution). Align its nodes
     # to the centres of our occupancy cells without modifying the SLAM map.
     origin = [*grid.world((0, 0)), 0.]
@@ -153,8 +173,12 @@ class LabMission:
         self.path_index = 0
         self.last_step = now
         self.step_start = None
+        self.step_at = None
+        self.saw_motion = False
+        self.zero_sample = None
         self.progress = None
         self.pending_path = None
+        self.planning_hits = deque(maxlen=4)
         self.planned_at = None
         self.infer_ms = None
         self.seq = 0
@@ -199,6 +223,8 @@ class LabMission:
             if scene.at - previous.at > MAX_SCAN_AGE:
                 self.stable_since = None
         self.scene = scene
+        if self.stage in ('rank', 'plan') and self.same_origin(scene):
+            self.planning_hits.append(scene.hits)
         if self.stable_since is None:
             self.stable_since = now
 
@@ -211,6 +237,8 @@ class LabMission:
         self.options = {c['id']: c for c in options}
         self.origin = tuple(scene.pose)
         self.image = scene.snapshot['image']
+        self.planning_hits.clear()
+        self.planning_hits.append(scene.hits)
         self.job = dict(kind='lab', static_survey=not self.execute, session_id=self.session,
                         observation_id=secrets.token_hex(12),
                         jpeg=passage.frame['jpeg'], chart=picture, review=review,
@@ -234,7 +262,7 @@ class LabMission:
             return
         self.choice = choice
         duration = data.get('infer_ms')
-        if type(duration) in (int, float) and 0 <= duration < 45000:
+        if type(duration) in (int, float) and 0 <= duration < self.rank_timeout * 1000:
             self.infer_ms = round(duration)
         self.goal = self.options[choice]
         self.transition('plan', '等待新扫描，正在核对 Nav2 路线', now)
@@ -242,6 +270,14 @@ class LabMission:
     def same_origin(self, scene):
         return (self.image == scene.snapshot['image'] and math.dist(self.origin[:2], scene.pose[:2]) <= .04
                 and abs(math.remainder(self.origin[2] - scene.pose[2], math.tau)) <= .07)
+
+    def planning_scene(self, scene):
+        # Include recent returns that straddle a cell boundary while stopped.
+        # They can only add obstacles. Installation still requires a new live scan.
+        grid = scene.masked
+        occupied = np.logical_or.reduce([scene.hits, *self.planning_hits])
+        masked = RoomGrid(np.where(occupied, 100, grid.cells), grid.res, grid.origin)
+        return replace(scene, masked=masked, hits=occupied)
 
     def install(self, passage, scene, path, now):
         if not self.active(passage) or self.stage != 'plan':
@@ -291,6 +327,41 @@ class LabMission:
             return 'left' if angle > 0 else 'right'
         return 'arrived' if arrived else 'forward'
 
+    def step_feedback(self, passage, health, now):
+        """A short command can finish before its first wheel sample arrives."""
+        odo = health.get('odometry') or {}
+        stamp = odo.get('at')
+        fresh = (type(stamp) in (float, int) and self.step_at < stamp and 0 <= now - stamp <= .2
+                 and 0 <= odo.get('age_s', 1.) <= .2)
+        if fresh:
+            if self.step_start == 'forward':
+                speed, threshold = odo['forward_mps'], .008
+            else:
+                sign = 1 if self.step_start == 'left' else -1
+                speed, threshold = sign * odo['turn_rad_s'], .02
+            if speed <= -threshold:
+                self.end(passage, now, '轮速反馈方向异常，已停车')
+                return False
+            self.saw_motion |= speed >= threshold
+        if passage.action != 'stop':
+            return True
+        # Hold zero until there is affirmative motion and then fresh,
+        # consecutive stopped feedback. Re-reading an old zero cannot count.
+        if now - self.last_step > 3.5:
+            self.end(passage, now, '未确认停稳' if self.saw_motion else '未收到本步运动反馈，已停车')
+            return False
+        sent = health.get('sent') or {}
+        if (not fresh or stamp <= self.last_step or not self.saw_motion or health.get('active')
+                or not self.last_step <= sent.get('at', 0.) <= now or not stationary(health)):
+            self.zero_sample = None
+            return False
+        if self.zero_sample is None:
+            self.zero_sample = stamp
+        if stamp - self.zero_sample < .5 or now - self.last_step < 1. or self.scene.at <= self.zero_sample:
+            return False
+        self.step_start = None
+        return True
+
     def tick(self, passage, health, now, fault):
         if not self.active(passage):
             return 0., 0.
@@ -317,6 +388,8 @@ class LabMission:
         if why or not 0 <= now-(passage.frame or {}).get('captured_at', 0.) <= .35:
             self.end(passage, now, why or '相机过期')
             return 0., 0.
+        if self.step_start and not self.step_feedback(passage, health, now):
+            return 0., 0.
         if passage.action == 'stop':
             if (self.still_since is None or now - self.still_since < .25 or self.scene.at <= self.last_step
                     or self.stable_since is None or now - self.stable_since < 1.):
@@ -342,15 +415,17 @@ class LabMission:
                 self.end(passage, now, '未确认车身移动，请检查底盘')
                 return 0., 0.
             self.step_start = action
+            self.step_at, self.saw_motion, self.zero_sample = now, False, None
             why = self.guard(now)
             if why:
                 self.end(passage, now, why)
                 return 0., 0.
             passage.action, passage.pose, passage.until = action, None, now + .62
             self.reason = '前往观察位 ' + self.choice
-        velocity = passage.velocity(now, health)
+        velocity = passage.velocity(now, health, reserve_scan=True)
         if passage.action == 'stop':
-            self.last_step, self.still_since, self.step_start = now, None, None
+            self.last_step, self.still_since = now, None
+            self.reason = '等待本步轮速和停稳反馈'
             if passage.reason not in ('已达到单步里程计限值', '单步结束，等待新观测'):
                 self.end(passage, now, passage.reason)
         return velocity

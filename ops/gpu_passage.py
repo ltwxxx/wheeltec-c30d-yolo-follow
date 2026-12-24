@@ -291,8 +291,24 @@ class Worker:
             time.sleep(max(.01, 1-(time.monotonic()-start)))
 
 
+def wait_for_vision():
+    # systemd starts the engine before its weights are available. Do not
+    # send a robot heartbeat until the engine actually accepts vision input.
+    deadline = time.monotonic() + 120.
+    while True:
+        try:
+            props = request(ENGINE + '/props')
+        except OSError as exc:
+            if (isinstance(exc, HTTPError) and exc.code != 503) or time.monotonic() >= deadline:
+                raise
+            time.sleep(1.)
+            continue
+        if not props['modalities']['vision']:
+            raise RuntimeError('视觉推理服务未就绪')
+        return
+
+
 if __name__ == '__main__':
     logging.basicConfig(level=logging.INFO, format='%(message)s')
-    if not request(ENGINE+'/props')['modalities']['vision']:
-        raise RuntimeError('视觉推理服务未就绪')
+    wait_for_vision()
     Worker().run()

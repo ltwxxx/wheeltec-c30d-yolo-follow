@@ -126,14 +126,32 @@ def bounds_mask(grid, bounds):
 
 
 def clearance_field(grid, free, pose):
-    spacing = ndimage.distance_transform_edt(np.pad(free, 1))[1:-1, 1:-1] * grid.res
-    # The first segment also has to cover the offset to the real start pose.
+    padded = np.pad(np.asarray(free, dtype=bool), 1)
+    spacing = ndimage.distance_transform_edt(padded)[1:-1, 1:-1] * grid.res
+    # The first segment starts at the actual pose, not at the cell centre.
+    # Measure it against blocked cells, including the padded map boundary.
     x, y = grid.cell(pose)
-    spacing[y, x] -= math.dist(grid.world((x, y)), pose[:2])
+    origin = np.asarray(grid.world((x, y)))
+    step = np.asarray(pose[:2]) - origin
+    length_sq = step @ step
+    if length_sq and spacing[y, x] > 0.:
+        # Only centres within the nearest distance plus one half-diagonal
+        # can be closer anywhere along this segment.
+        radius = math.ceil(spacing[y, x] / grid.res) + 1
+        x0, y0 = max(0, x + 1 - radius), max(0, y + 1 - radius)
+        rows, cols = np.nonzero(~padded[y0:y + 2 + radius, x0:x + 2 + radius])
+        delta = np.column_stack((cols + x0 - (x + 1), rows + y0 - (y + 1))) * grid.res
+        fraction = np.clip((delta @ step) / length_sq, 0., 1.)
+        spacing[y, x] = np.linalg.norm(delta - fraction[:, None] * step, axis=1).min()
     return spacing
 
 
-def plan(grid, pose, hits=None, bounds=None, blocked=(), *, review=False):
+def survey_wall_margin(res):
+    # Keep the surface of an 8 cm simulated wall outside the same body envelope.
+    return max(0., (.08 - res) / 2)
+
+
+def plan(grid, pose, hits=None, bounds=None, blocked=(), *, review=False, survey=False):
     """Return paths to viewpoints. Never treat unknown cells, even inside the ROI, as drivable."""
     if grid.cells.size > MAX_CELLS or len(pose) != 3 or not np.isfinite(pose).all():
         raise ValueError('地图或车身位姿异常')
@@ -149,7 +167,8 @@ def plan(grid, pose, hits=None, bounds=None, blocked=(), *, review=False):
     for box in blocked:
         free &= ~bounds_mask(grid, box)
     clear = clearance_field(grid, free, pose)
-    radius = required_spacing(res)
+    extra = survey_wall_margin(res) if survey else 0.
+    radius = required_spacing(res) + extra
     allowed = clear > radius
     border = (grid.cells < 0) & ndimage.binary_dilation(free) & bounds_mask(grid, bounds)
     labels, _ = ndimage.label(border, structure=np.ones((3, 3)))
@@ -160,7 +179,7 @@ def plan(grid, pose, hits=None, bounds=None, blocked=(), *, review=False):
     result = dict(pose=list(pose), groups=len(groups), reachable_groups=0, padding_m=radius,
                   body_radius_m=BODY_RADIUS_M, auto_clearance_m=AUTO_CLEARANCE_M,
                   start_clearance=round(float(clear[start]), 3),
-                  start_gap_m=math.floor(route_gap(clear[start], res) * 1000) / 1000,
+                  start_gap_m=math.floor((route_gap(clear[start], res) - extra) * 1000) / 1000,
                   review=review, simulation=False,
                   edges=edge[:, ::-1].tolist(), candidates=[], reason='')
     if not len(edge):
@@ -230,7 +249,7 @@ def plan(grid, pose, hits=None, bounds=None, blocked=(), *, review=False):
             tight=np.flatnonzero(spacing < PREFERRED_SPACING_M).tolist(),
             distance=round(float(np.linalg.norm(np.diff(route, axis=0), axis=1).sum() * res), 2),
             min_clearance=round(float(spacing.min()), 3),
-            min_gap_m=math.floor(route_gap(spacing.min(), res) * 1000) / 1000,
+            min_gap_m=math.floor((route_gap(spacing.min(), res) - extra) * 1000) / 1000,
         ))
         if len(result['candidates']) == 3:
             break
@@ -238,12 +257,12 @@ def plan(grid, pose, hits=None, bounds=None, blocked=(), *, review=False):
     return result
 
 
-def propose(grid, pose, hits=None, bounds=None, blocked=()):
+def propose(grid, pose, hits=None, bounds=None, blocked=(), *, survey=False):
     """Review occluding surfaces without ever shrinking the clearance requirement."""
-    original = plan(grid, pose, hits, bounds, blocked)
+    original = plan(grid, pose, hits, bounds, blocked, survey=survey)
     if original['candidates'] or not original['groups']:
         return original
-    alternative = plan(grid, pose, hits, bounds, blocked, review=True)
+    alternative = plan(grid, pose, hits, bounds, blocked, review=True, survey=survey)
     if alternative['candidates']:
         alternative['reason'] = original['reason']
         return alternative

@@ -31,7 +31,7 @@ def clearance_reason(action, sectors, *, trial=False):
     return ''
 
 
-def automatic_limit(action, sectors, scan_age, measured):
+def automatic_limit(action, sectors, scan_age, measured, *, reserve_scan=False):
     """Return a linear speed ceiling and a veto for one low-speed autonomous tick."""
     reason = clearance_reason(action, sectors)
     if reason or action == 'stop':
@@ -48,6 +48,10 @@ def automatic_limit(action, sectors, scan_age, measured):
     decel = SETTINGS.brake_deceleration_mps2
     if room <= abs(measured) * delay + measured**2 / (2 * decel):
         return 0., '障碍前停车余量不足'
+    # Check the measured speed against the real scan above. A survey may span
+    # several ticks per scan, so budget the entire valid interval for new speed.
+    if reserve_scan:
+        delay = MAX_SCAN_AGE + STOP_DELAY_S
     # Solve v * delay + v² / (2a) < room. Round down to whole mm/s.
     ceiling = decel * (math.sqrt(delay**2 + 2 * room / decel) - delay)
     limit = min(AUTO_FORWARD_MPS, math.floor(ceiling * 1000) / 1000)
@@ -148,8 +152,8 @@ class Passage:
         if self.frame:
             return dict(self.frame, scan_at=self.scan_at, sectors=self.sectors)
 
-    def limit(self, action, now, measured):
-        return automatic_limit(action, self.sectors, now - self.scan_at, measured)
+    def limit(self, action, now, measured, *, reserve_scan=False):
+        return automatic_limit(action, self.sectors, now - self.scan_at, measured, reserve_scan=reserve_scan)
 
     def observe(self, now):
         f = self.motion_frame()
@@ -201,7 +205,7 @@ class Passage:
             self.pose = None
             self.reason = '短步执行中'
 
-    def velocity(self, now, health, *, trial_speed=None):
+    def velocity(self, now, health, *, trial_speed=None, reserve_scan=False):
         if self.id and now-self.heartbeat > self.link_timeout:
             self.stop(now, '电脑连接中断，请重新启动')
         if not self.id or not self.execute or self.action == 'stop':
@@ -221,7 +225,7 @@ class Passage:
             reason = '相机画面过期'
         else:
             if trial_speed is None:
-                limit, reason = self.limit(self.action, now, odom.get('forward_mps'))
+                limit, reason = self.limit(self.action, now, odom.get('forward_mps'), reserve_scan=reserve_scan)
             else:
                 measured = odom.get('forward_mps', math.nan)
                 reason = trial_clearance_reason(f, now, max(abs(measured), trial_speed))

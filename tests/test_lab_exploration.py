@@ -9,7 +9,7 @@ from PIL import Image
 import pytest
 
 import exploration_service as service
-from lab_exploration import _routes, _visible, decode_grid, plan, propose, scan_overlay
+from lab_exploration import _routes, _visible, clearance_field, decode_grid, plan, propose, scan_overlay
 from room_grid import RoomGrid, required_spacing, route_gap
 from runtime_paths import TEMPLATES_DIR
 
@@ -92,6 +92,36 @@ def test_live_hits_block_path_and_conservative_margin_is_preserved():
     assert not propose(grid, [0, 0, 0], hits)['candidates']
 
 
+def test_first_segment_measures_the_actual_approach_to_each_blocked_cell():
+    grid = lab()
+    x, y = grid.world((20, 20))
+    free = np.ones_like(grid.cells, bool)
+    free[26, 18] = False
+    # The vehicle is off-centre, away from the closest obstacle.
+    pose = [x + .020, y - .024, 0.]
+    distance = clearance_field(grid, free, pose)[20, 20]
+    assert distance == pytest.approx(math.hypot(.10, .30))
+    assert distance > required_spacing(grid.res)
+    # A second, equally close wall on the other side now vetoes the start.
+    free[14, 22] = False
+    assert clearance_field(grid, free, pose)[20, 20] <= required_spacing(grid.res)
+    # The perpendicular foot is inside this segment, not at either endpoint.
+    free[:] = True
+    free[22, 22] = False
+    pose = [x + .024, y - .020, 0.]
+    assert clearance_field(grid, free, pose)[20, 20] == pytest.approx(.0044 / math.hypot(.024, .020))
+
+
+def test_first_segment_keeps_map_edges_and_forbidden_start_blocked():
+    grid = lab()
+    x, y = grid.world((5, 10))
+    free = np.ones_like(grid.cells, bool)
+    pose = [x - .021, y, 0.]
+    assert clearance_field(grid, free, pose)[10, 5] == pytest.approx(.279)
+    free[10, 5] = False
+    assert clearance_field(grid, free, pose)[10, 5] == 0.
+
+
 @pytest.mark.parametrize('res', [.01, .025, .05, .10])
 def test_route_bound_covers_obstacle_corner_and_half_diagonal_between_samples(res):
     spacing = required_spacing(res)
@@ -108,6 +138,9 @@ def test_narrow_lane_keeps_five_cm_even_in_fallback_previews():
     pose = [*grid.world((10, 6)), 0.]
     result = propose(grid, pose)
     assert result['candidates'] and result['padding_m'] < .30
+    # These centre cells are excluded by Nav2 after accounting for wall thickness.
+    survey = propose(grid, pose, survey=True)
+    assert not survey['candidates'] and survey['padding_m'] > .30
     for c in result['candidates']:
         assert c['tight'] and c['distance'] > 2
         assert .05 <= c['min_gap_m'] <= .075 and c['min_clearance'] < .35

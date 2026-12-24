@@ -149,6 +149,10 @@ class RoomNode(Node):
                     'odom_frame:=' + ODOM,
                     '-p',
                     'base_frame:=' + BASE,
+                    # At 10 Hz a scan may still be waiting for its matching
+                    # odometry TF when the next scan arrives. Keep original stamps.
+                    '-p',
+                    'scan_queue_size:=3',
                     '-p',
                     'use_sim_time:=false',
                 ]

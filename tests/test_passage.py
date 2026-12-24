@@ -153,6 +153,11 @@ def test_auto_limit_reserves_scan_age_watchdog_and_braking_before_the_five_cm_bo
     assert slower * .60 + slower**2 / .60 + .0005 < .07 - .05
     assert automatic_limit('forward', sectors, .25, fresh)[1]
     assert automatic_limit('left', sectors, .25, fresh)[1]
+    for age in (0., .05, .20, .25):
+        assert automatic_limit('forward', sectors, age, 0., reserve_scan=True) == (slower, '')
+    assert automatic_limit('forward', sectors, .25, fresh, reserve_scan=True)[1]
+    assert automatic_limit('forward', sectors, .251, 0., reserve_scan=True)[1]
+    assert automatic_limit('forward', sectors, -.01, 0., reserve_scan=True)[1]
     p.decide(data, 10.07)
     h['odometry']['forward_mps'] = .08
     assert p.velocity(10.08, h) == (0., 0.) and '停车余量' in p.reason
@@ -283,6 +288,30 @@ def test_same_picture_with_different_laser_clearance_changes_permissions(kind, m
     assert distant['jpeg'] == near['jpeg'] and distant['task'] == near['task']
     assert 'forward' in distant['allowed_actions']
     assert near['allowed_actions'] == ['stop']
+
+
+def test_worker_waits_out_cold_start_before_declaring_itself_available(gpu_module, monkeypatch):
+    loading = gpu_module.HTTPError('local', 503, 'loading', None, None)
+    replies = iter([ConnectionRefusedError(), loading, {'modalities': {'vision': True}},
+                    {'modalities': {'vision': False}}, loading, loading])
+    waits = []
+
+    def props(url):
+        assert url.endswith('/props')
+        val = next(replies)
+        if isinstance(val, Exception):
+            raise val
+        return val
+
+    monkeypatch.setattr(gpu_module, 'request', props)
+    monkeypatch.setattr(gpu_module.time, 'sleep', waits.append)
+    gpu_module.wait_for_vision()
+    assert waits == [1., 1.]
+    with pytest.raises(RuntimeError):
+        gpu_module.wait_for_vision()
+    monkeypatch.setattr(gpu_module.time, 'monotonic', iter([1., 2., 122.]).__next__)
+    with pytest.raises(gpu_module.HTTPError):
+        gpu_module.wait_for_vision()
 
 
 def test_gpu_survey_constrains_response_and_only_extends_stationary_timeout(gpu_module, monkeypatch):

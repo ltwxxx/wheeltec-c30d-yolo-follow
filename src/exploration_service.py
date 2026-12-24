@@ -204,7 +204,7 @@ def analyze(data):
     scan, pose, hits, gap = read_scan(grid)
     virtual = data.get('virtual', False)
     start_pose = [0., 0., 0.] if virtual else pose
-    result = propose(grid, start_pose, hits, data.get('bounds'), data.get('blocked', []))
+    result = propose(grid, start_pose, hits, data.get('bounds'), data.get('blocked', []), survey=True)
     result.update(virtual=virtual, live_pose=pose, lidar_reason=lidar_reason(status))
     result.update(snapshot=snapshot, scan_id=str(scan['stamp']), gap_m=gap, preview_only=True,
                   camera=None, verdict=None, plan_ms=round((time.monotonic() - start) * 1000),
@@ -230,7 +230,8 @@ def analyze(data):
             if clearance[y, x].min() <= result['padding_m']:
                 # A ranking only applies to the exact set of paths the model saw.
                 combined = hits | new_hits
-                result.update(propose(grid, start_pose, combined, data.get('bounds'), data.get('blocked', [])))
+                result.update(propose(grid, start_pose, combined, data.get('bounds'), data.get('blocked', []),
+                                      survey=True))
                 result.update(verdict=None, scan_points=np.argwhere(combined)[:, ::-1].tolist(),
                               warning='新回波进入候选路线，已撤销旧建议并重算。')
                 break

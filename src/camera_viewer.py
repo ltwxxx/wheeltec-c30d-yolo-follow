@@ -347,7 +347,8 @@ def send_latest_command():
             if (forward or turn) and passage.execute and passage.id != brake_trial_id:
                 # A new return or a scan timeout can occur between planning and dispatch.
                 measured = (health_view(now).get('odometry') or {}).get('forward_mps')
-                limit, veto = passage.limit('forward' if forward else 'left' if turn > 0 else 'right', now, measured)
+                limit, veto = passage.limit('forward' if forward else 'left' if turn > 0 else 'right',
+                                            now, measured, reserve_scan=lab_active())
                 if lab_active():
                     veto = veto or lab_run.guard(now) or perception_fault(now)
                 if veto or now - passage.heartbeat > passage.link_timeout:
@@ -1304,7 +1305,7 @@ def advance_lab(run):
         else:
             return
     if goal is not None:
-        path = nav_path(scene, goal)
+        path = nav_path(run.planning_scene(scene), goal)
         with lock:
             if run.active(passage) and run.stage == 'plan':
                 run.pending_path, run.planned_at = path, time.monotonic()

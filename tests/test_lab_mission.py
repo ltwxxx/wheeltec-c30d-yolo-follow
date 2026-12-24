@@ -41,7 +41,8 @@ def test_stationary_survey_waits_for_cold_start_but_cannot_drive():
     for i in range(1, 65):
         p.beat('worker', 10. + i)
         assert run.tick(p, health, 10. + i, '') == (0., 0.)
-    run.accept(p, reply, 74.)
+    run.accept(p, dict(reply, infer_ms=63000), 74.)
+    assert run.infer_ms == 63000
     with pytest.raises(ValueError):
         run.accept(p, reply, 74.)
     run.install(p, replace(scene, stamp=20, at=74.), PATH, 74.1)
@@ -129,6 +130,98 @@ def test_scan_replay_cannot_renew_fix_and_discontinuities_are_rejected():
         run.update(replace(scene, stamp=99, pose=[0., 0., .5]), 12.)
     with pytest.raises(ValueError):
         run.update(replace(scene, snapshot=dict(revision='different')), 12.)
+
+
+def test_planning_keeps_recent_returns_and_the_live_veto_independent():
+    p, run, scene, _, reply = survey()
+    hit = np.zeros_like(scene.hits)
+    hit[41, 46] = True
+    run.update(replace(scene, hits=hit, stamp=13), 10.02)
+    run.accept(p, reply, 10.04)
+    fresh = replace(scene, stamp=14, at=10.05)
+    run.update(fresh, 10.06)
+    assert lab.checked_path(fresh, PATH, PATH[-1])
+    assert not lab.checked_path(run.planning_scene(fresh), PATH, PATH[-1])
+    assert not fresh.hits.any() and not fresh.masked.cells.any()
+    # Repeated HTTP reads cannot clear a recent return.
+    for i in range(5):
+        run.update(fresh, 10.07 + i * .01)
+    assert not lab.checked_path(run.planning_scene(fresh), PATH, PATH[-1])
+    for i in range(3):
+        run.update(replace(fresh, stamp=15 + i), 10.13 + i * .01)
+    assert lab.checked_path(run.planning_scene(fresh), PATH, PATH[-1])
+    fresh.masked.cells[40, 49] = 100
+    run.install(p, fresh, PATH, 10.16)
+    assert not run.active(p)
+
+
+def test_delayed_wheel_feedback_cannot_stack_steps_or_reuse_stale_zero():
+    p, run, scene, health, reply = survey()
+    run.accept(p, reply, 10.01)
+    run.install(p, scene, PATH, 10.04)
+    odo = health['odometry']
+
+    def tick(i, speed=0., repeat=False):
+        now = 10.1 + i * .1
+        p.beat('worker', now)
+        p.frame['captured_at'] = p.scan_at = now
+        run.update(replace(scene, at=now - .01, stamp=15 + i), now)
+        health['sent']['at'] = now - .01
+        odo['forward_mps'] = speed
+        if not repeat:
+            odo['at'] = now - .02
+        return run.tick(p, health, now, '')
+
+    for i in range(10):
+        assert tick(i) == (0., 0.)
+    assert tick(10) == (.04, 0.)
+    for i in range(11, 17):
+        assert tick(i) == (.04, 0.)
+    # No response for 1.3 s from the start of a 620 ms pulse.
+    for i in range(17, 23):
+        assert tick(i) == (0., 0.)
+    assert tick(23, .038) == (0., 0.)
+    odo['pose'] = [.015, 0., 0.]
+    assert tick(24) == (0., 0.)
+    for i in range(25, 32):
+        assert tick(i, repeat=True) == (0., 0.)
+    for i in range(32, 37):
+        assert tick(i) == (0., 0.)
+    assert tick(37) == (.04, 0.)
+
+
+@pytest.mark.parametrize('action', ['forward', 'left', 'right'])
+def test_missing_and_reverse_feedback_end_survey(action):
+    for reverse in (False, True):
+        p, run, scene, health, reply = survey()
+        run.accept(p, reply, 10.01)
+        run.install(p, scene, PATH, 10.04)
+        run.step_at, run.step_start, run.last_step = 10.06, action, 10.68
+        health['odometry'].update(at=11., forward_mps=-.03 if action == 'forward' else 0.,
+                                  turn_rad_s=.1 if action == 'right' else -.1)
+        if not reverse:
+            health['odometry'].update(forward_mps=0., turn_rad_s=0.)
+            assert not run.step_feedback(p, health, 11.) and run.active(p)
+            assert not run.step_feedback(p, health, 14.2)
+        else:
+            assert not run.step_feedback(p, health, 11.)
+        assert run.stage == 'stopped' and not p.id
+
+
+def test_nav2_prefers_wider_connected_space_without_reopening_blocked_cells():
+    _, _, scene, _, _ = survey()
+    cells = np.zeros((80, 80), np.int8)
+    cells[40, 30] = 100
+    scene.masked = RoomGrid(cells, .05, [-2., -2., 0.])
+    wide = lab.navigation_mask(scene, [.4, 0.])
+    assert wide[40, 40] and not wide[42, 36] and not wide[40, 30]
+    assert lab.navigation_mask(scene, [-.5, 0.]) is None
+    assert lab.navigation_mask(scene, [-3., 0.]) is None
+    # Only a single centreline fits the full margin. Wider space is unavailable.
+    cells[[33, 47], :] = 100
+    scene.masked = scene.grid = RoomGrid(cells, .047, [-1.88, -1.88, 0.])
+    narrow = lab.navigation_mask(scene, [.4, 0.])
+    assert narrow[40, 44] and not narrow[39, 44] and not narrow[40, 30]
 
 
 def test_navfn_isolated_planner_and_cell_alignment(monkeypatch):
