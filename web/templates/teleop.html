@@ -110,6 +110,7 @@
         </div>
         <div class="foot">
           <span class="mono" id="resolution">—</span>
+          <span class="mono" id="driveTiming" title="车端接收到的相机帧年龄与遥控请求往返时间，均不包含底盘机械响应"></span>
           <span id="recNote" role="status">车端录像 · 无声 MP4</span>
           <div class="clips" id="clips" hidden>
             <select id="clipList" aria-label="车端录像"></select>
@@ -145,7 +146,7 @@
     const keyboard = new Set(), pointers = new Map();
     const videoTimeout = {{ video_timeout_ms }};
     let lease = null, serial = 0, armEpoch = 0, pendingArm = false, renewals = 0;
-    let lastInputAt = -Infinity, lastInputFrame = null;
+    let lastInputAt = -Infinity, lastInputFrame = null, inputRttMs = null;
     let status = null, lastState = -Infinity, shownFrame = '', shownAt = -Infinity, notice = '';
     let mapMode = null, mapBusy = false;
     let trailId = '', points = [], pose = null, currentSegment = 0;
@@ -167,9 +168,17 @@
       el('overlay').hidden = live;
       el('overlay').textContent = shownFrame ? '画面暂停' : '等待车头画面';
       el('videoInfo').textContent = live ? fps+' FPS · 约 '+Math.round(performance.now()-shownAt)+' ms' : '— FPS';
+      const video = online && status?.video;
+      const timing = [];
+      if (Number.isFinite(video?.camera_ms)) {
+        timing.push((video.source==='preview' ? '相机直连 ' : '共享画面 ')+Math.round(video.camera_ms)+' ms');
+      }
+      if (online && lease && inputRttMs!==null) timing.push('指令往返 '+inputRttMs+' ms');
+      el('driveTiming').textContent = timing.join(' · ');
       el('arm').disabled = !online || !live || pendingArm || !!lease || status?.active || !!status?.unavailable;
       el('arm').textContent = lease ? '已接管遥控' : pendingArm ? '正在接管' : '接管遥控';
-      el('reason').textContent = notice || status?.unavailable || (lease ? status?.reason : status?.active ? '其他页面正在驾驶' : status?.reason) || '等待车端状态';
+      el('reason').textContent = notice || (lease && status?.blocked && status.reason) || status?.unavailable ||
+        (lease ? status?.reason : status?.active ? '其他页面正在驾驶' : status?.reason) || '等待车端状态';
       const limits = online && status?.speed_limits;
       el('limits').textContent = limits
         ? [`前进 / 倒车 ${limits.linear_mps.toFixed(2)} m/s`, `行进转弯 ${limits.turn_rad_s.toFixed(2)} rad/s`,
@@ -448,7 +457,10 @@
       lastInputFrame=frame;lastInputAt=now;
       // A start / key transition must not occupy the renewal slots for the next fresh view.
       if (!transition) renewals++;
-      try {await api('/teleop/input',{token:mine,seq,forward,turn,frame},650);}
+      try {
+        await api('/teleop/input',{token:mine,seq,forward,turn,frame},650);
+        if (lease===mine && seq===serial) inputRttMs=Math.round(performance.now()-now);
+      }
       catch(e){if(lease===mine && seq===serial){drop(true);notice=e.message;render();}}
       finally {
         if (lease===mine) {
@@ -467,7 +479,7 @@
         const r=await api('/teleop/start',{start_status:s.start_status});
         if(epoch!==armEpoch || document.hidden || !document.hasFocus()){await api('/teleop/end',{token:r.token});return;}
         // The server arms at zero. Avoid a redundant POST racing the first key-down.
-        lease=r.token;serial=0;lastInputAt=performance.now();lastInputFrame=null;
+        lease=r.token;serial=0;lastInputAt=performance.now();lastInputFrame=null;inputRttMs=null;
       }catch(e){if(epoch===armEpoch)notice=e.message;}
       finally{if(epoch===armEpoch)pendingArm=false;render();}
     };

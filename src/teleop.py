@@ -40,7 +40,8 @@ def preview_frames(connection, period):
             if packet['stamp'] > stamp:
                 stamp = packet['stamp']
                 # Count the whole local request against the video budget, including JPEG encoding.
-                frame = dict(observation_id=str(stamp), captured_at=started-age, jpeg=packet['color'])
+                frame = dict(observation_id=str(stamp), captured_at=started-age,
+                             jpeg=packet['color'], preview=True)
                 if period is None:
                     # Aim just after the next exposure. An early poll (204) retries without
                     # waiting a whole extra frame or spinning while the camera is stalled.
@@ -141,17 +142,45 @@ class Teleop:
         self.blocked = False
         self.reason = '等待接管'
         self.frames = deque(maxlen=48)
+        self.preview = None
         self.trail = OdomTrail()
 
     def offered_frame(self, frame):
-        entry = (frame['observation_id'], frame['captured_at'])
+        identifier, at = frame['observation_id'], frame['captured_at']
+        if not finite(at):
+            return
+        if frame.get('preview'):
+            # Multiple tabs may receive the same exposure. Re-sending it must
+            # never buy extra time for an old image or evict a driver's ACK.
+            if any(fid == identifier for fid, _ in self.frames):
+                return
+            if self.preview is None or at > self.preview['captured_at']:
+                self.preview = dict(observation_id=identifier, captured_at=at)
+        entry = (identifier, at)
         if not self.frames or self.frames[-1] != entry:
             self.frames.append(entry)
+
+    def drive_frame(self, shared, now):
+        # Only the manual camera check can use the independent RGB feed.
+        # A separate check below still requires the driver's displayed frame.
+        if self.preview and 0 <= now - self.preview['captured_at'] <= VIDEO_TIMEOUT:
+            return self.preview
+        return shared
+
+    def video_status(self, shared, now):
+        def age_ms(at):
+            return round(1000 * (now - at), 1) if finite(at) and at <= now else None
+
+        selected = self.drive_frame(shared, now)
+        source = 'preview' if selected is not None and selected is self.preview else 'shared'
+        return dict(source=source, camera_ms=age_ms((selected or {}).get('captured_at')),
+                    shared_ms=age_ms((shared or {}).get('captured_at')), displayed_ms=age_ms(self.view_at))
 
     def start(self, now):
         self.token = secrets.token_urlsafe(24)
         self.axes = (0, 0)
         self.sequence, self.last_input = 0, now
+        self.view_at = -math.inf
         self.blocked = False
         self.reason = '已接管，等待按键'
         return self.token
@@ -160,6 +189,7 @@ class Teleop:
         if self.token:
             self.tail_until = now + 1.2
         self.token, self.axes, self.reason = None, (0, 0), reason
+        self.view_at = -math.inf
 
     def expire(self, now):
         timeout = INPUT_TIMEOUT if any(self.axes) else 1.5
@@ -186,8 +216,8 @@ class Teleop:
         self.expire(now)
         if not self.token or not any(self.axes) or self.blocked:
             return 0., 0.
-        reason = drive_unavailable(frame, health, now)
-        if not reason and now - self.view_at > VIDEO_TIMEOUT:
+        reason = drive_unavailable(self.drive_frame(frame, now), health, now)
+        if not reason and not 0 <= now - self.view_at <= VIDEO_TIMEOUT:
             reason = '浏览器画面已过期'
         if reason:
             self.blocked = True

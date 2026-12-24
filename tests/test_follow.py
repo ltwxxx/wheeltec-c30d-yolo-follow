@@ -574,6 +574,85 @@ def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, mon
     assert client.post('/teleop/end', json={'token': token}).status_code == 409
 
 
+def test_teleop_rgb_reaches_dispatch_while_fusion_stalls(viewer, monkeypatch):
+    import teleop
+
+    client = viewer.app.test_client()
+    clock = [viewer.time.monotonic()]
+    timer = types.SimpleNamespace(monotonic=lambda: clock[0])
+    monkeypatch.setattr(viewer, 'time', timer)
+    monkeypatch.setattr(teleop, 'time', timer)
+    packet = json.dumps(dict(stamp=4321, request_age=.03, color='YWJj')).encode()
+    camera = types.SimpleNamespace(request=lambda *a, **kw: None, close=lambda: None,
+                                   getresponse=lambda: types.SimpleNamespace(status=200, read=lambda _: packet))
+    monkeypatch.setattr(viewer, 'HTTPConnection', lambda *a, **kw: camera)
+    limits = dict(linear_mps=.25, turn_rad_s=1., reason='')
+    odom = dict(age_s=.01, at=clock[0], pose=[0., 0., 0.], forward_mps=0., turn_rad_s=0.)
+    health = dict(ok=True, ready=True, manual_limits=limits, bridge_time=clock[0], odometry=odom)
+    viewer.control_link.update(health, health_at=clock[0])
+    commands = []
+
+    def actuator(method, path, payload=None):
+        if path == '/health':
+            return health
+        if path == '/arm':
+            return {'arm_id': 'isolated'}
+        assert path == '/command'
+        commands.append(payload)
+        return {'ok': True}
+
+    monkeypatch.setattr(viewer, 'actuator_request', actuator)
+    viewer.passage.frame = dict(captured_at=clock[0]-2., observation_id='fusion')
+    assert client.get('/teleop/state').json['unavailable'] == '车头画面已过期'
+    with client.get('/teleop/frames', buffered=False) as response:
+        events = iter(response.response)
+        next(events)
+        view = json.loads(next(events)[6:])
+    state = client.get('/teleop/state').json
+    assert state['unavailable'] == ''
+    assert state['video'] == dict(source='preview', camera_ms=30., displayed_ms=None, shared_ms=2000.)
+    token = client.post('/teleop/start', json={'start_status': state['start_status']}).json['token']
+    cmd = dict(token=token, forward=1, turn=0, seq=1, frame=view['id'])
+    assert client.post('/teleop/input', json=cmd).status_code == 200
+    assert viewer.control_wake.is_set()
+    viewer.control_wake.clear()
+    viewer.plan_tick(clock[0])
+    assert viewer.pending_command[2] == view['captured_at']
+    viewer.send_latest_command()
+    assert commands[-1]['active'] and commands[-1]['forward_mps'] == .25
+    assert viewer.passage.frame['observation_id'] == 'fusion'
+
+    # A renewal is not a second key-down. It must not cause a busy loop.
+    assert client.post('/teleop/input', json=dict(cmd, seq=2)).status_code == 200
+    assert not viewer.control_wake.is_set()
+    viewer.plan_tick(clock[0])
+    assert client.post('/teleop/input', json=dict(cmd, seq=3, turn=1)).status_code == 200
+    assert viewer.control_wake.is_set() and viewer.pending_command is None
+    viewer.plan_tick(clock[0])
+    assert client.post('/teleop/input', json=dict(cmd, seq=4, forward=0)).status_code == 200
+    assert commands[-1] == {'active': False} and viewer.pending_command is None
+
+    # A missed frame at key-down must latch even if the next renewal beats the control tick.
+    assert client.post('/teleop/input', json=dict(cmd, seq=5, frame=None)).status_code == 200
+    assert client.post('/teleop/input', json=dict(cmd, seq=6)).status_code == 200
+    viewer.plan_tick(clock[0])
+    viewer.send_latest_command()
+    assert not commands[-1]['active'] and client.get('/teleop/state').json['blocked']
+
+    # A correctly released key can be pressed again. Expire the actual displayed
+    # exposure between planning and dispatch while odometry and inputs are fresh.
+    assert client.post('/teleop/input', json=dict(cmd, seq=7, forward=0)).status_code == 200
+    clock[0] += .30
+    viewer.control_link['health_at'] = clock[0]
+    assert client.post('/teleop/input', json=dict(cmd, seq=8)).status_code == 200
+    viewer.plan_tick(clock[0])
+    assert viewer.pending_command[3] == .25
+    clock[0] += .03
+    viewer.send_latest_command()
+    assert not commands[-1]['active']
+    assert client.get('/teleop/state').json['unavailable'] == '车头画面已过期'
+
+
 def test_recording_is_independent_of_drive_and_only_serves_complete_clips(viewer, monkeypatch, tmp_path):
     import threading
     import teleop_recording as video

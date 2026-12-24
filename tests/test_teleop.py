@@ -97,6 +97,31 @@ def test_browser_timeout_never_masks_camera_loss_or_resumes_a_held_key():
     assert drive.velocity(frame, health, now+.01) == (0., 0.)
 
 
+def test_independent_rgb_does_not_replace_the_driver_ack_or_refresh_duplicate_exposures():
+    drive = Teleop()
+    _, health = scene(10.)
+    first = dict(preview=True, observation_id='shown', captured_at=10.)
+    drive.offered_frame(first)
+    cmd = dict(token=drive.start(10.), seq=1, forward=1, turn=0, frame='shown')
+    drive.input(cmd, 10.)
+    assert drive.velocity(None, health, 10.02) == (.25, 0.)
+    drive.offered_frame(dict(first, captured_at=10.15))
+    assert drive.drive_frame(None, 10.16)['captured_at'] == 10.
+    for seq, now in enumerate([10.16, 10.32, 10.36], 2):
+        drive.offered_frame(dict(first, observation_id='other' + str(seq), captured_at=now))
+        drive.input(dict(cmd, seq=seq), now)
+    assert drive.velocity(None, health, 10.36) == (0., 0.)
+    assert drive.reason == '浏览器画面已过期，松键后重试'
+    drive.input(dict(cmd, seq=5, frame='other4'), 10.37)
+    assert drive.velocity(None, health, 10.37) == (0., 0.)
+    drive.input(dict(cmd, seq=6, forward=0), 10.38)
+    drive.input(dict(cmd, seq=7, frame='other4'), 10.39)
+    assert drive.velocity(None, health, 10.39) == (.25, 0.)
+    health['odometry']['age_s'] = .26
+    assert drive.velocity(None, health, 10.40) == (0., 0.)
+    assert drive.reason == '等待新的里程计数据，松键后重试'
+
+
 def test_pivot_uses_legacy_bridge_turn_limit_and_rejects_invalid_new_limit():
     drive, _, frame, health = begin(10., (0, -1))
     del health['manual_limits']['spin_rad_s']

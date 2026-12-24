@@ -102,6 +102,7 @@ pending_command = None
 brake_trial_id = None
 brake_trial_speed = TRIAL_SPEED_MPS
 health_wake = threading.Event()
+control_wake = threading.Event()
 arm_id = None
 AUTO_TARGET = 'auto'
 UNLOCKED_TARGET = 'unlocked'
@@ -276,7 +277,8 @@ def plan_tick(now):
                 teleop.trail.observe(health_view(now).get('odometry'))
             if teleop.token:
                 forward, turn = teleop.velocity(passage.frame, health_view(now), now)
-                frame_at = (passage.frame or {}).get('captured_at', 0.)
+                # Dispatch and timing must refer to the exposure actually acknowledged by this driver.
+                frame_at = teleop.view_at if forward or turn else 0.
             elif passage.id:
                 try:
                     health = health_view(now)
@@ -324,9 +326,11 @@ def plan_tick(now):
 
 def control_loop():
     while True:
+        # Coalesce transitions into the most recent axes without queuing commands.
+        control_wake.clear()
         tick = time.monotonic()
         plan_tick(tick)
-        time.sleep(max(.001, CONTROL_PERIOD_S - (time.monotonic() - tick)))
+        control_wake.wait(max(.001, CONTROL_PERIOD_S - (time.monotonic() - tick)))
 
 
 def send_latest_command():
@@ -363,8 +367,10 @@ def send_latest_command():
                         passage.finish_step(now, veto or '电脑连接中断')
                 elif forward > limit:
                     forward = limit
+            frame_valid = (0 <= now - frame_at <= VIDEO_TIMEOUT if teleop.token
+                           else now - frame_at <= FRAME_TIMEOUT)
             active = bool(armed and (forward or turn) and now - tick < .10
-                          and now - frame_at <= FRAME_TIMEOUT and health_view(now)['ready'])
+                          and frame_valid and health_view(now)['ready'])
             payload = {'active': active}
             if armed and 'bridge_time' in control_link:
                 # Estimate the bridge monotonic timestamp conservatively from its last reply.
@@ -1075,10 +1081,12 @@ def teleop_frames():
     # Old open tabs used fps=60 for native video. Both requests follow the actual camera.
     period = None if request.args.get('fps') in ('30', '60') else EDGE_CAPTURE_PERIOD_S
 
+    frames = teleop_video_frames(period)
+
     def events():
         yield b'retry: 150\n\n'
         last_id = None
-        for frame in teleop_video_frames(period):
+        for frame in frames:
             if not fresh_teleop_frame(frame) or frame['observation_id'] == last_id:
                 yield b': waiting\n\n'
                 continue
@@ -1088,7 +1096,9 @@ def teleop_frames():
             packet = dict(boot=BOOT_MARKER, id=last_id, captured_at=frame['captured_at'], jpeg=frame['jpeg'])
             yield b'data: ' + json.dumps(packet, separators=(',', ':')).encode() + b'\n\n'
 
-    return Response(events(), mimetype='text/event-stream', headers={'X-Accel-Buffering': 'no'})
+    response = Response(events(), mimetype='text/event-stream', headers={'X-Accel-Buffering': 'no'})
+    response.call_on_close(frames.close)
+    return response
 
 
 @app.get('/teleop/frame.jpg')
@@ -1111,8 +1121,10 @@ def teleop_state():
     with lock:
         now = time.monotonic()
         health = health_view(now)
-        reason = teleop_conflict() or drive_unavailable(passage.frame, health, now, starting=True)
+        camera = teleop.drive_frame(passage.frame, now)
+        reason = teleop_conflict() or drive_unavailable(camera, health, now, starting=True)
         return dict(active=bool(teleop.token), reason=teleop.reason, unavailable=reason, recording=recording,
+                    blocked=bool(teleop.token and teleop.blocked), video=teleop.video_status(passage.frame, now),
                     speed_limits=drive_limits(health), battery=health.get('battery'), odometry=health.get('odometry'),
                     trail=teleop.trail.snapshot(request.args.get('track'), request.args.get('offset', 0, type=int)),
                     start_status=[BOOT_MARKER, now, start_generation])
@@ -1170,7 +1182,8 @@ def start_teleop():
             received = time.monotonic()
             view = dict(health, ready=bool(health.get('ok')))
             with lock:
-                reason = drive_unavailable(passage.frame, view, received, starting=True)
+                now = time.monotonic()
+                reason = drive_unavailable(teleop.drive_frame(passage.frame, now), view, now, starting=True)
                 if reason:
                     return {'error': reason}, 409
                 odom = view['odometry']
@@ -1192,17 +1205,25 @@ def start_teleop():
 
 @app.post('/teleop/input')
 def teleop_input():
+    global pending_command
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return {'error': '遥控指令无效'}, 400
     with motion_lock:
         with lock:
-            moving = any(teleop.axes)
+            previous = teleop.axes
+            now = time.monotonic()
             try:
-                teleop.input(data, time.monotonic())
+                teleop.input(data, now)
             except ValueError as exc:
                 return {'error': str(exc)}, 409
-            released = moving and not any(teleop.axes)
+            released = any(previous) and not any(teleop.axes)
+            if previous != teleop.axes:
+                pending_command = None
+                if not released:
+                    # Latch an unsafe key-down even if a fresh image arrives before the next tick.
+                    teleop.velocity(passage.frame, health_view(now), now)
+                    control_wake.set()
         if released:
             try:
                 actuator_request('POST', '/command', {'active': False})
