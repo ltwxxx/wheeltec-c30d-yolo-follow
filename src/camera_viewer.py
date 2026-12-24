@@ -18,12 +18,13 @@ from multimodal import Passage, TRIAL_SECONDS, TRIAL_STARTUP_SECONDS, TRIAL_SPEE
 from object_search import ObjectSearch
 from search_patrol import NavClient, Patrol, bridge as room_bridge, load_grid
 from teleop import OdomTrail, Teleop, VIDEO_TIMEOUT, drive_limits, drive_unavailable, preview_frames
+from teleop_recording import CameraRecorder
 from follow_settings import SETTINGS, TRIAL_BODY_CLEARANCE_M, VERSION
 from runtime_paths import RESOURCE_ROOT, TEMPLATES_DIR, config_path
 import threading
 import time
 
-from flask import Flask, Response, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request, send_from_directory
 
 from follow_control import (ARRIVAL_DISTANCE_M, AUTO_MAX_FORWARD_MPS, FRAME_TIMEOUT, MAX_FORWARD_MPS,
                             fetch_frame, fresh_lidar, observe_person)
@@ -59,6 +60,7 @@ state = {'enabled': bool(EDGE_MODEL), 'status': '正在连接相机', 'frame': N
 session = FollowSession()
 passage = Passage()
 teleop = Teleop()
+recorder = CameraRecorder(Path.home() / '.local' / 'share' / 'wheeltec-recordings')
 search = ObjectSearch()
 nav_client = NavClient()
 patrol = None
@@ -1105,14 +1107,48 @@ def teleop_frame():
 
 @app.get('/teleop/state')
 def teleop_state():
+    recording = recorder.status() if EDGE_MODEL and not VIEW_ONLY else None
     with lock:
         now = time.monotonic()
         health = health_view(now)
         reason = teleop_conflict() or drive_unavailable(passage.frame, health, now, starting=True)
-        return dict(active=bool(teleop.token), reason=teleop.reason, unavailable=reason,
+        return dict(active=bool(teleop.token), reason=teleop.reason, unavailable=reason, recording=recording,
                     speed_limits=drive_limits(health), battery=health.get('battery'), odometry=health.get('odometry'),
                     trail=teleop.trail.snapshot(request.args.get('track'), request.args.get('offset', 0, type=int)),
                     start_status=[BOOT_MARKER, now, start_generation])
+
+
+@app.post('/teleop/recording/<action>')
+def teleop_recording(action):
+    if not EDGE_MODEL or VIEW_ONLY or action not in ('start', 'stop'):
+        return '', 404
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {'error': '请从遥控驾驶页面操作录像'}, 400
+    try:
+        if action == 'start':
+            if shutting_down:
+                return {'error': '车载主机正在关机'}, 409
+            recorder.start()
+        else:
+            recorder.stop(data.get('id'))
+    except ValueError as exc:
+        return {'error': str(exc)}, 409
+    return recorder.status()
+
+
+@app.get('/teleop/recordings')
+def teleop_recordings():
+    if not EDGE_MODEL or VIEW_ONLY:
+        return '', 404
+    return dict(clips=recorder.clips())
+
+
+@app.get('/teleop/recordings/<name>')
+def teleop_download(name):
+    if not EDGE_MODEL or VIEW_ONLY or not recorder.available(name):
+        return '', 404
+    return send_from_directory(recorder.directory, name, as_attachment=True, mimetype='video/mp4')
 
 
 @app.post('/teleop/start')

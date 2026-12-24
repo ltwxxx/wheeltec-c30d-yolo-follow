@@ -57,7 +57,7 @@ def test_release_checksums_and_standalone_runtime(tmp_path):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.extractfile(member).read())
     assert (runtime / 'lab_mjcf.py').is_file()
-    for name in ('lab_nav.py', 'lab_exploration.py', 'lab_mission.py'):
+    for name in ('lab_nav.py', 'lab_exploration.py', 'lab_mission.py', 'teleop_recording.py'):
         assert (runtime / name).is_file()
     assert (runtime / 'templates/lab_mapper.html').is_file()
     assert (runtime / 'follow_bridges/lab_geometry.py').is_file()
@@ -131,6 +131,8 @@ assert b'http://127.0.0.1:8771/plan' in lab.data
 assert b'id="object-detect"' in response.data
 assert b'href="/teleop"' in response.data
 teleop = app.test_client().get('/teleop').data
+assert b'id="record"' in teleop and b'/teleop/recording/' in teleop
+assert app.test_client().get('/teleop/state').json['recording']['phase'] == 'idle'
 assert b'data-key="KeyW"' in teleop and b'/teleop/frames?fps=30' in teleop
 assert b'http://127.0.0.1:8770/' in response.data and b'/camera/color.mjpg' in response.data
 assert not (model / 'paper-gpu-512x384.onnx').exists()

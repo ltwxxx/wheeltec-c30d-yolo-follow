@@ -72,6 +72,23 @@
       .full-view .actions{gap:5px}.full-view .actions button{padding:6px 9px;font-size:13px}
     }
     @media(max-width:360px){.full-view h2{font-size:0;gap:0}.full-view .actions button{padding-inline:6px}}
+    .capture{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:6px 11px;font-size:14px;font-weight:650;white-space:nowrap}
+    .capture::before,.rec-clock::before{content:"";width:10px;height:10px;border-radius:50%;background:#cf3638}
+    .capture:disabled::before{background:#a8b4aa}
+    .capture[data-on="true"]{color:#9d272a;background:#fff1ee;border-color:#e6aba8}
+    .capture[data-on="true"]::before{border-radius:2px}
+    .rec-clock{position:absolute;top:12px;left:12px;display:flex;align-items:center;gap:7px;color:white;background:#121b1ceb;padding:5px 10px;border-radius:6px;font:600 14px var(--mono);pointer-events:none}
+    .rec-clock::before{background:#ff5056;width:8px;height:8px}
+    .camera .foot{gap:4px 10px}.clips{display:flex;align-items:center;gap:8px;max-width:100%;min-width:0}
+    .clips select{min-width:0;max-width:225px;font:inherit;color:var(--ink);border:1px solid var(--line);background:#fff;border-radius:6px;padding:5px}
+    .clips a{white-space:nowrap;font-weight:650}.clips a[aria-disabled="true"]{color:var(--muted);text-decoration:none;cursor:default}
+    .full-view .capture{background:#0e1c1be0;color:white;border-color:#ffffff50;min-height:40px}
+    .full-view .capture[data-on="true"]{color:#fff;background:#782a2ae8}
+    .full-view .rec-clock{top:calc(var(--edge) + 50px);left:var(--edge)}
+    @media(max-width:1050px){.layout:not(.full-view) .camera h2{font-size:15px}.layout:not(.full-view) #videoInfo{font-size:12px}}
+    @media(max-width:660px){.full-view .camera h2{display:none}.full-view .heading .row{width:100%;justify-content:flex-end}.full-view #videoInfo{margin-right:auto}}
+    @media(max-width:520px){.capture,.full-view .capture{min-height:34px;padding:5px 8px;font-size:13px}.camera .heading .row{gap:6px}.camera .heading{padding-inline:10px}.full-view #videoInfo{font-size:12px}.full-view .rec-clock{top:52px}}
+    @media(max-width:450px){.camera .heading .row{width:100%;margin:0}#videoInfo{margin-right:auto}.camera h2{display:none}.clips select{max-width:200px}}
   </style>
 </head>
 <body>
@@ -81,14 +98,24 @@
     <div class="layout" id="driveView">
       <section class="panel camera"><div class="heading"><h2>车头相机<span class="mono" id="sourceSize"></span></h2>
         <div class="row"><span class="small mono" id="videoInfo" title="显示帧率与当前画面从采集至今的估算时间">— FPS</span>
+          <button type="button" class="capture" id="record" disabled aria-pressed="false" title="车头画面 · 无声 MP4 · 保存到小车">开始录像</button>
           <button class="view-button" id="fullscreen" type="button" aria-pressed="false" aria-keyshortcuts="F" title="全屏预览 · 30 FPS（F）">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path class="expand" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><path class="shrink" d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/></svg>
             <span id="viewLabel">全屏</span>
           </button>
         </div>
       </div>
-        <div class="media" id="media" data-live="false"><canvas id="camera" width="320" height="240" aria-label="实时车头画面"></canvas><span class="overlay" id="overlay">正在连接相机</span></div>
-        <div class="foot"><span>前视 · 彩色</span><span class="mono" id="resolution">—</span></div>
+        <div class="media" id="media" data-live="false"><canvas id="camera" width="320" height="240" aria-label="实时车头画面"></canvas><span class="overlay" id="overlay">正在连接相机</span>
+          <span class="rec-clock" id="recClock" hidden></span>
+        </div>
+        <div class="foot">
+          <span class="mono" id="resolution">—</span>
+          <span id="recNote" role="status">车端录像 · 无声 MP4</span>
+          <div class="clips" id="clips" hidden>
+            <select id="clipList" aria-label="车端录像"></select>
+            <a id="clipDownload" download>下载 MP4</a>
+          </div>
+        </div>
       </section>
       <section class="panel trail"><div class="heading"><h2>行驶轨迹</h2><span class="small">轮式里程计</span></div>
         <div class="chart"><canvas id="trail" aria-label="从起点到当前位置的实测轨迹"></canvas></div>
@@ -153,7 +180,74 @@
       el('reset').disabled = !online || !points.length || !!lease || status?.active;
       el('export').disabled = !points.length;
       el('mapping').disabled = !online || !mapMode || mapBusy || mapMode === 'mapping' || !!lease || status?.active;
+      renderRecording(online,live);
     }
+
+    let rec = null, recPending = false, recError = '', clipVersion = null, recUpdated = -Infinity;
+    const record = el('record'), clipList = el('clipList'), download = el('clipDownload');
+    function renderRecording(online, live) {
+      if (!rec) return;
+      const running = rec.phase!=='idle', saving = rec.phase==='saving';
+      const waiting = rec.phase==='starting', clock = el('recClock');
+      record.disabled = recPending || saving || (!running && (!online || !live));
+      record.dataset.on = String(running);
+      record.setAttribute('aria-pressed',String(running));
+      record.textContent = saving ? '正在保存' : running ? '停止录像' : '开始录像';
+      const elapsed = rec.elapsed_s;
+      const time = [Math.floor(elapsed/60),elapsed%60].map(n=>String(n).padStart(2,'0')).join(':');
+      const note = recError || (!online && running ? '连接中断 · 录像状态待确认' :
+        waiting ? '正在连接车头相机' : saving ? '正在保存到小车' :
+        running ? '车端录制中 · '+rec.limit_s/60+' 分钟自动保存' :
+        rec?.message || '车端录像 · 无声 MP4');
+      el('recNote').textContent = note;
+      clock.hidden = !running && !(fullView && (recError || (rec?.message && performance.now()-recUpdated<4500)));
+      clock.textContent = online && rec?.phase==='recording' && !recError ? 'REC '+time : note;
+      if (!el('clips').hidden && clipList.value) {
+        const driving = !!(lease || pendingArm || status?.active);
+        download.textContent = driving ? '结束接管后下载' : '下载 MP4';
+        download.setAttribute('aria-disabled',String(driving));
+        if (driving) download.removeAttribute('href');
+        else download.href = '/teleop/recordings/'+encodeURIComponent(clipList.value);
+      }
+    }
+    async function loadClips(version) {
+      try {
+        const {clips} = await api('/teleop/recordings');
+        if (clipVersion!==version) return;
+        clipList.replaceChildren();
+        for (const {name,bytes} of clips) {
+          const stamp = name.slice(9,24).replace(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)$/,'$1-$2-$3 $4:$5:$6');
+          clipList.add(new Option(stamp+' · '+(bytes/1048576).toFixed(1)+' MB',name));
+        }
+        el('clips').hidden = !clips.length;
+        render();
+      } catch {
+        if (clipVersion===version) recError = '录像列表暂不可用，请刷新重试';
+      }
+    }
+    function updateRecording(next) {
+      if (!next) return;
+      if (next.phase!==rec?.phase || next.id!==rec?.id) {
+        recUpdated = performance.now();
+        recError = '';
+      }
+      rec = next;
+      if (rec.phase==='idle' && clipVersion!==rec.id) {
+        clipVersion = rec.id;
+        loadClips(clipVersion);
+      }
+    }
+    clipList.onchange=render;
+    record.onclick = async () => {
+      if (record.disabled || recPending || !rec) return;
+      const start = rec.phase==='idle';
+      recPending = true; recError = ''; render();
+      try {
+        const next = await api('/teleop/recording/'+(start?'start':'stop'), start ? {} : {id:rec.id});
+        updateRecording(next);
+      } catch (e) { recError = e.message; }
+      finally { recPending = false; render(); }
+    };
 
     const camera = el('camera'), cameraCtx = camera.getContext('2d',{alpha:false});
     const driveView = el('driveView'), fullscreen = el('fullscreen');
@@ -320,6 +414,7 @@
         const s=await api('/teleop/state?track='+encodeURIComponent(trailId)+'&offset='+points.length);
         syncVideoClock(s.start_status, requestedAt);
         status=s;lastState=performance.now();
+        if (!recPending && requestedAt>=recUpdated) updateRecording(s.recording);
         if (previousLease && previousLease===lease && !s.active) {drop(false);notice=s.reason;}
         const t=s.trail;
         if(t.id!==trailId || t.offset!==points.length)points=[];

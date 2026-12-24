@@ -574,6 +574,55 @@ def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, mon
     assert client.post('/teleop/end', json={'token': token}).status_code == 409
 
 
+def test_recording_is_independent_of_drive_and_only_serves_complete_clips(viewer, monkeypatch, tmp_path):
+    import threading
+    import teleop_recording as video
+
+    recorder = video.CameraRecorder(tmp_path)
+    monkeypatch.setattr(viewer, 'recorder', recorder)
+    monkeypatch.setattr(video.shutil, 'which', lambda tool: tool)
+    monkeypatch.setattr(video.shutil, 'disk_usage', lambda _: types.SimpleNamespace(free=5 * 1024**3))
+    written = threading.Event()
+
+    def capture(path):
+        path.write_bytes(b'camera clip')
+        written.set()
+        assert recorder._stop.wait(5)
+        return ''
+
+    monkeypatch.setattr(recorder, '_capture', capture)
+    monkeypatch.setattr(viewer, 'actuator_request', lambda *a: pytest.fail('recorder touched the chassis'))
+    client = viewer.app.test_client()
+    start, stop = '/teleop/recording/start', '/teleop/recording/stop'
+    clips = '/teleop/recordings'
+    assert client.post(start, json={}, headers={'Origin': 'https://outside.invalid'}).status_code == 403
+    assert client.post(start, data='').status_code == 400
+    result = client.post(start, json={}).json
+    assert written.wait(2)
+    name = result['id']
+    assert client.get('/teleop/state').json['recording']['id'] == name
+    assert client.get('/healthz').json['idle']
+    assert client.post(start, json={}).status_code == 409
+    assert client.post(stop, json={'id': 'previous'}).status_code == 409
+    assert client.get(clips).json['clips'] == []
+    for file in (name, name + '.part', 'shutdown.key', '../config.py'):
+        assert client.get(clips + '/' + file).status_code == 404
+    assert client.post(stop, json={'id': name}).status_code == 200
+    for _ in range(200):
+        if recorder.status()['phase'] == 'idle':
+            break
+        viewer.time.sleep(.01)
+    assert client.get(clips).json['clips'] == [dict(name=name, bytes=11)]
+    with client.get(clips + '/' + name) as download:
+        assert download.data == b'camera clip'
+        assert download.mimetype == 'video/mp4'
+        assert 'attachment' in download.headers['Content-Disposition']
+    assert client.post(stop, json={'id': name}).status_code == 409
+    assert client.get('/healthz').json['idle']
+    monkeypatch.setattr(viewer, 'VIEW_ONLY', True)
+    assert client.post(start, json={}).status_code == client.get(clips + '/' + name).status_code == 404
+
+
 def test_manual_start_rejects_latched_battery_without_arming(viewer, monkeypatch):
     now = viewer.time.monotonic()
     calls = []
