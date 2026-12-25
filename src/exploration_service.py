@@ -1,4 +1,4 @@
-"""Local, advisory-only exploration service. The vehicle transport only accepts fixed GETs."""
+"""Local exploration preview and model power. Vehicle transport only accepts fixed GETs."""
 
 import base64
 from io import BytesIO
@@ -12,6 +12,7 @@ from flask import Flask, request
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+import model_power
 from lab_exploration import clearance_field, decode_grid, propose, scan_overlay
 
 PORT = 8771
@@ -20,6 +21,8 @@ ORIGINS = {VIEWER, 'http://localhost:8769'}
 READS = {'/healthz', '/status', '/room/map', '/lab/scan', '/teleop/frame.jpg'}
 ENGINES = [(11438, 'qwen3-vl:8b-instruct-q8_0'), (11437, 'qwen3-vl:4b-instruct-q4_K_M')]
 MUTEX = threading.Lock()
+power_change = None
+power_error = ''
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -209,7 +212,9 @@ def analyze(data):
     result.update(snapshot=snapshot, scan_id=str(scan['stamp']), gap_m=gap, preview_only=True,
                   camera=None, verdict=None, plan_ms=round((time.monotonic() - start) * 1000),
                   scan_points=np.argwhere(hits)[:, ::-1].tolist())
-    if data.get('vision'):
+    if data.get('vision') and model_power.PAUSED.exists():
+        result['warning'] = '多模态模型已暂停，仅显示几何分析'
+    elif data.get('vision'):
         try:
             result['camera'], result['frame_id'] = read_robot('/teleop/frame.jpg')
             result['verdict'] = review(result, grid, result['camera'], status['passage'].get('sectors') or {})
@@ -246,7 +251,7 @@ app.config['MAX_CONTENT_LENGTH'] = 4096
 @app.before_request
 def local_only():
     if request.host != f'127.0.0.1:{PORT}' or request.headers.get('Origin') not in ORIGINS:
-        return {'error': '请使用本机建图页'}, 403
+        return {'error': '请使用本机控制页'}, 403
 
 
 @app.after_request
@@ -261,12 +266,65 @@ def protect(response):
     return response
 
 
+@app.post('/models/status')
+def models_status():
+    if not request.is_json or request.get_json(silent=True) != {}:
+        return {'error': '需要空 JSON 对象'}, 400
+    change = power_change
+    if change:
+        return dict(state=change['state'], loading=change.get('loading'),
+                    elapsed_s=int(time.monotonic() - change['since']))
+    try:
+        return dict(model_power.status(), error=power_error)
+    except model_power.PowerError as exc:
+        return {'error': str(exc)}, 503
+
+
+def apply_power(enabled, change):
+    global power_change, power_error
+    try:
+        model_power.set_enabled(enabled, lambda model: change.update(loading=model))
+    except model_power.PowerError as exc:
+        power_error = str(exc)
+    except OSError:
+        power_error = '无法保存模型开关状态'
+    finally:
+        power_change = None
+        MUTEX.release()
+
+
+@app.post('/models/power')
+def models_power():
+    global power_change, power_error
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or set(body) != {'enabled'} or type(body['enabled']) is not bool:
+        return {'error': '仅接受 enabled 布尔开关'}, 400
+    if not MUTEX.acquire(blocking=False):
+        return {'error': '正在分析地图或切换模型，请稍后重试'}, 409
+    # Keep the mutex through the whole change, even if the browser disconnects.
+    launched = False
+    try:
+        model_power.check_idle(read_robot)
+        state = 'starting' if body['enabled'] else 'stopping'
+        power_error = ''
+        power_change = dict(state=state, since=time.monotonic())
+        threading.Thread(target=apply_power, args=(body['enabled'], power_change), daemon=True).start()
+        launched = True
+        return {'state': state}, 202
+    except ValueError as exc:
+        return {'error': str(exc)}, 409
+    finally:
+        if not launched:
+            power_change = None
+            MUTEX.release()
+
+
 @app.post('/plan')
 def preview():
     if not request.is_json:
         return {'error': '需要 JSON'}, 400
     if not MUTEX.acquire(blocking=False):
-        return {'error': '上一次分析尚未结束'}, 429
+        return {'error': '正在分析地图或切换模型，请稍后重试'}, 429
     try:
         return analyze(request.get_json(silent=True))
     except ValueError as exc:

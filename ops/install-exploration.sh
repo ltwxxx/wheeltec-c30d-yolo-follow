@@ -23,6 +23,29 @@ fetch() {
     fi
 }
 
+install_controls() {
+    for module in model_power exploration_service; do
+        install -m 0644 "$root/src/$module.py" "$dir/$module.py"
+    done
+    (cd "$dir"; "$dir/venv/bin/python" -B -c 'import exploration_service, waitress')
+    # Keep the control service alive. Starting the workstation or restarting
+    # dependencies must not silently reclaim VRAM after a manual pause.
+    for unit in wheeltec-vlm-engine wheeltec-explore-vlm wheeltec-gpu-passage; do
+        local dropin="$units/$unit.service.d"
+        mkdir -p "$dropin"
+        printf '%s\n' '[Unit]' 'ConditionPathExists=!%h/.config/wheeltec-follow/vlm.paused' > "$dropin/40-model-power.conf"
+    done
+    systemctl --user daemon-reload
+}
+
+if [[ ${1:-} == --power-only ]]; then
+    test -x "$dir/venv/bin/python"
+    test -f "$units/wheeltec-explore.service"
+    install_controls
+    systemctl --user restart wheeltec-explore.service
+    exit 0
+fi
+
 if [[ ${1:-} != --worker-only ]]; then
     test -x "$bin/llama-server"
     if [[ ! -e "$cuda/libcublas.so.12" ]]; then
@@ -52,13 +75,12 @@ else
     python3 -m venv "$dir/venv"
     "$dir/venv/bin/python" -m pip install -r "$root/requirements/exploration.txt"
 fi
-for module in room_grid lab_exploration exploration_service; do
+for module in room_grid lab_exploration; do
     install -m 0644 "$root/src/$module.py" "$dir/$module.py"
 done
-(cd "$dir"; "$dir/venv/bin/python" -B -c 'import exploration_service, waitress')
 cat > "$units/wheeltec-explore.service" <<EOF
 [Unit]
-Description=Wheeltec read-only frontier preview
+Description=Wheeltec frontier preview and local model power
 [Service]
 Environment=OPENBLAS_NUM_THREADS=1
 WorkingDirectory=$dir
@@ -69,10 +91,12 @@ NoNewPrivileges=true
 [Install]
 WantedBy=default.target
 EOF
-systemctl --user daemon-reload
+install_controls
 if [[ ${1:-} != --worker-only ]]; then
     systemctl --user enable wheeltec-explore-vlm.service
-    systemctl --user restart wheeltec-explore-vlm.service
+    if [[ ! -e "$HOME/.config/wheeltec-follow/vlm.paused" ]]; then
+        systemctl --user restart wheeltec-explore-vlm.service
+    fi
 fi
 systemctl --user enable wheeltec-explore.service
 systemctl --user restart wheeltec-explore.service

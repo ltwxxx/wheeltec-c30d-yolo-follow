@@ -139,6 +139,11 @@
     .telemetry dd { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     .devices { margin-top: 18px; }
     .device-row { justify-content: space-between; gap: 12px; padding: 12px 20px; flex-wrap: wrap; }
+    .model-panel { border-top: 1px solid var(--line); gap: 8px 12px; font-size: 14px; }
+    .model-panel strong { margin-right: 10px; }
+    .model-panel .timing { margin-top: 3px; font-size: 13px; }
+    .model-panel .notice { flex-basis: 100%; margin: 0; }
+    .model-actions { display: flex; flex-wrap: wrap; gap: 6px; }
     details { flex: 1 1 200px; }
     summary { font-weight: 650; font-size: 14px; width: fit-content; }
     .operation-note { margin-top: 8px; color: var(--muted); font-size: 13px; }
@@ -297,6 +302,19 @@
           <div class="session-info"><strong id="session-name">当前会话</strong><p id="follow-status" role="status">等待连接</p><p id="action-error" role="alert" hidden></p></div>
           <button type="button" class="stop" id="stop">停止当前任务</button>
         </div>
+        {% if edge %}
+        <section class="device-row model-panel" id="model-panel" aria-label="多模态模型开关" hidden>
+          <div>
+            <strong>多模态模型</strong><span class="signal" id="model-state" role="status">检查中</span>
+            <p class="timing" id="model-memory">RTX 3090 · 正在读取显存</p>
+          </div>
+          <div class="model-actions">
+            <button type="button" class="secondary" id="model-pause" disabled>暂停并释放显存</button>
+            <button type="button" class="primary" id="model-resume" hidden disabled>恢复模型</button>
+          </div>
+          <p class="notice" id="model-note" hidden></p>
+        </section>
+        {% endif %}
       </section>
       <section class="card telemetry-card" aria-labelledby="data-title">
         <header class="card-head"><h2 id="data-title">运行遥测</h2><span class="head-meta" id="version"></span></header>
@@ -351,6 +369,11 @@
     let pageState;
     let refreshing = false;
     let pendingActions = 0;
+    let models = {};
+    let modelError = '';
+    let modelRequest = 0;
+    let modelChanging = false;
+    let modelTimer;
     let heartbeatPending = false;
     let backendSession;
     let previewRequest;
@@ -572,6 +595,68 @@
     }
 
     const directions = {front:'Top', left:'Left', right:'Right', rear:'Bottom'};
+    const modelLabels = {on:'已开启', off:'已暂停', partial:'未完全就绪', starting:'正在加载', stopping:'正在释放'};
+    const modelsBlocked = () => modelChanging || Boolean(models.state && models.state !== 'on');
+
+    function renderModels(s) {
+      if (get('model-panel').hidden) return;
+      const state = models.state;
+      const busy = s?.passage?.session_id || s?.search || s?.patrol || s?.lab_mission?.active;
+      const label = models.loading ? '正在加载 ' + models.loading :
+        modelLabels[state] || (modelError ? '状态未知' : '检查中');
+      const badge = get('model-state');
+      if (badge.textContent !== label) signal('model-state', label, state === 'on' ? 'good' : 'warn');
+      const pause = get('model-pause'), resume = get('model-resume');
+      pause.title = resume.title = models.review ? 'Qwen3-VL 4B 通行和找物 · 8B 补图' : 'Qwen3-VL 4B 通行和找物';
+      pause.hidden = state === 'off' || state === 'starting';
+      resume.hidden = !pause.hidden && state !== 'partial';
+      pause.disabled = resume.disabled = modelChanging || pendingActions > 0 || Boolean(busy) ||
+        !['on','off','partial'].includes(state);
+      const note = get('model-note');
+      note.textContent = busy ? '先停止通行、找物或自动补图任务，再切换模型。' :
+        modelError || (state === 'off' ? '通行、找物和补图识别已暂停，遥控和 YOLO 可继续使用。' :
+          state === 'starting' ? '冷启动可能需要几分钟，关闭页面后会继续加载。' : '');
+      note.hidden = !note.textContent;
+    }
+
+    async function requestModels(enabled) {
+      const change = typeof enabled === 'boolean';
+      if (modelChanging || (!change && document.hidden)) return;
+      clearTimeout(modelTimer);
+      const id = ++modelRequest;
+      if (change) {
+        modelChanging = true;
+        modelError = '';
+        models = {state:enabled ? 'starting' : 'stopping'};
+        updateButtons();
+      }
+      try {
+        const response = await fetch('http://127.0.0.1:8771/models/' + (change ? 'power' : 'status'), {
+          method: 'POST', headers: {'Content-Type':'application/json'}, cache: 'no-store', credentials: 'omit',
+          body: JSON.stringify(change ? {enabled} : {}), signal: AbortSignal.timeout(8000)
+        });
+        const data = await response.json();
+        if (id !== modelRequest) return;
+        if (!response.ok || !modelLabels[data.state]) throw new Error(data.error || '无法确认模型状态');
+        models = data;
+        modelError = data.error || '';
+      } catch (error) {
+        if (id !== modelRequest) return;
+        models = {};
+        modelError = error.name === 'Error' ? error.message : '请检查 Ubuntu-F 的模型管理服务，页面将自动重试。';
+      } finally {
+        if (id === modelRequest) {
+          modelChanging = false;
+          const mem = models.memory;
+          const pending = ['starting','stopping'].includes(models.state);
+          get('model-memory').textContent = 'RTX 3090 · ' + (pending ? '已用 ' + (models.elapsed_s || 0) + ' 秒' : mem ?
+            '可用 ' + (mem.free_mib / 1024).toFixed(1) + ' / ' + (mem.total_mib / 1024).toFixed(1) + ' GiB' : '显存暂不可用');
+          updateButtons();
+          modelTimer = setTimeout(requestModels, pending ? 1500 : 6000);
+        }
+      }
+    }
+
     function renderPassage(p, sent) {
       const active = Boolean(p?.session_id);
       const latency = active ? p.latency : null;
@@ -579,7 +664,8 @@
       const hasSpeed = Number.isFinite(sent?.forward_mps) && Number.isFinite(sent?.turn_rad_s);
       const actual = !hasSpeed ? '—' : sent.forward_mps > 0 ? '前进' : sent.forward_mps < 0 ? '后退' :
         sent.turn_rad_s > 0 ? '左转' : sent.turn_rad_s < 0 ? '右转' : '停车';
-      signal('gpu-state', p?.online ? '3090 在线' : '等待 3090', p?.online ? 'good' : 'warn');
+      const available = p?.online && !modelsBlocked();
+      signal('gpu-state', available ? '3090 在线' : modelsBlocked() ? modelLabels[models.state] : '等待 3090', available ? 'good' : 'warn');
       const task = get('passage-task');
       task.readOnly = active;
       if (active && task.value !== p.task) task.value = p.task;
@@ -614,9 +700,10 @@
       const psg = s?.passage;
       const running = followActive(s) || Boolean(psg?.session_id) || Boolean(s?.teleop?.active);
       if (get('passage-watch')) {
+        renderModels(s);
         renderSearch(s, running);
         renderPassage(psg, s?.actuator?.sent);
-        get('passage-watch').disabled = !psg?.online || s.view_only || running || pendingActions > 0 || !get('passage-task').value.trim();
+        get('passage-watch').disabled = modelsBlocked() || !psg?.online || s.view_only || running || pendingActions > 0 || !get('passage-task').value.trim();
         get('passage-drive').hidden = !s?.passage_commissioned;
         get('passage-drive').disabled = get('passage-watch').disabled || !s?.control_ready;
       }
@@ -704,10 +791,11 @@
       query.dataset.session = search?.session_id || '';
       const refine = search && !query.readOnly && query.value.trim() !== search.query;
       get('search-start').textContent = refine ? '按新描述查找' : '开始静止找物';
-      get('search-start').disabled = !s?.search_available || s?.view_only || (running && !refine) || !query.value.trim() || pendingActions > 0;
+      get('search-start').disabled = modelsBlocked() || !s?.search_available || s?.view_only || (running && !refine) || !query.value.trim() || pendingActions > 0;
       get('search-patrol').hidden = !s?.search_commissioned;
       get('search-patrol').disabled = get('search-start').disabled || running || !s?.control_ready || !s?.enabled;
-      get('search-message').textContent = s?.patrol?.reason || search?.reason || (s?.last_patrol ? s.last_patrol.query + ' · ' + s.last_patrol.reason :
+      get('search-message').textContent = modelsBlocked() ? '多模态模型' + modelLabels[models.state] :
+        s?.patrol?.reason || search?.reason || (s?.last_patrol ? s.last_patrol.query + ' · ' + s.last_patrol.reason :
         s?.search_available ? '输入物体描述开始找物' : '等待 3090 找物服务');
       get('search-reading').textContent = search?.latency_ms == null ? '' :
         '判断耗时 ' + milliseconds(search.latency_ms) + (search.distance_m == null ? '' :
@@ -806,6 +894,13 @@
       });
     }
     document.addEventListener('visibilitychange', heartbeat);
+    if (get('model-panel') && ['http://127.0.0.1:8769','http://localhost:8769'].includes(location.origin)) {
+      get('model-panel').hidden = false;
+      get('model-pause').addEventListener('click', () => requestModels(false));
+      get('model-resume').addEventListener('click', () => requestModels(true));
+      document.addEventListener('visibilitychange', () => requestModels());
+      requestModels();
+    }
     setInterval(heartbeat, 400);
     setInterval(refresh, 500);
     heartbeat();

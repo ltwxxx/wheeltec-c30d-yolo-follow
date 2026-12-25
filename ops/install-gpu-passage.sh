@@ -65,6 +65,10 @@ WantedBy=default.target
 EOF
 systemctl --user daemon-reload
 systemctl --user enable wheeltec-vlm-engine.service wheeltec-gpu-passage.service
+if [[ -e "$HOME/.config/wheeltec-follow/vlm.paused" ]]; then
+    echo "Wheeltec models are paused. Resume them from the control page."
+    exit 0
+fi
 systemctl --user restart wheeltec-vlm-engine.service
 for i in {1..120}; do
     if curl -fsS http://127.0.0.1:11437/health >/dev/null 2>&1; then break; fi

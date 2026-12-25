@@ -14,6 +14,13 @@ from room_grid import RoomGrid, required_spacing, route_gap
 from runtime_paths import TEMPLATES_DIR
 
 
+@pytest.fixture(autouse=True)
+def pause_file(monkeypatch, tmp_path):
+    path = tmp_path / 'vlm.paused'
+    monkeypatch.setattr(service.model_power, 'PAUSED', path)
+    return path
+
+
 def lab():
     cells = np.zeros((54, 68), np.int8)
     cells[[0, -1], :] = 100
@@ -258,6 +265,25 @@ def test_endpoint_has_local_origin_and_no_drive_operation(monkeypatch):
         assert client.options(url, headers=headers).headers['Access-Control-Allow-Origin'] == service.VIEWER
         monkeypatch.setattr(service, 'analyze', lambda body: dict(preview_only=True))
         assert client.post(url, json={}, headers=headers).get_json()['preview_only']
+
+
+def test_paused_preview_uses_only_geometry(monkeypatch, pause_file):
+    pause_file.touch()
+    grid = lab()
+    monkeypatch.setattr(service, 'stationary', lambda: {'passage': {'sectors': {}}})
+
+    def map_only(key):
+        assert key == '/room/map'
+        return snapshot(grid)
+
+    monkeypatch.setattr(service, 'read_robot', map_only)
+    stamps = iter([1, 2])
+    monkeypatch.setattr(service, 'read_scan', lambda _: (
+        {'stamp': next(stamps)}, [0, 0, 0], np.zeros_like(grid.cells, bool), .05))
+    monkeypatch.setattr(service, 'review', lambda *args: pytest.fail('model woke up'))
+    result = service.analyze(dict(vision=True))
+    assert result['preview_only'] and result['camera'] is None and result['verdict'] is None
+    assert '已暂停' in result['warning']
 
 
 def test_change_during_inference_revokes_old_vote(monkeypatch):

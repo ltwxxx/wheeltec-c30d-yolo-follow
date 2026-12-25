@@ -104,6 +104,9 @@ response = app.test_client().get('/')
 assert response.status_code == 200
 assert 'html' in response.get_data(as_text=True).lower()
 assert b'href="/lab"' in response.data
+assert b'id="model-pause"' in response.data and b'id="model-resume"' in response.data
+assert b'http://127.0.0.1:8771/models/' in response.data
+assert not (root / 'model_power.py').exists()  # Only Ubuntu-F manages the GPU.
 lab = app.test_client().get('/lab')
 assert lab.status_code == 200
 assert 'MuJoCo MJCF' in lab.get_data(as_text=True)
