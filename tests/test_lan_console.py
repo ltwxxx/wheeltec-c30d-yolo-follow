@@ -25,13 +25,29 @@ def test_mobile_links_avoid_a_phone_loopback_and_duplicate_direct_tabs():
 
 def test_lan_console_keeps_access_checks_and_shares_direct_controls():
     calls = []
+    preview_reads, writes = [], []
     paused = False
     source = BytesIO()
     Image.new('RGB', (640, 480), 'teal').save(source, 'JPEG')
 
     class Robot(RequestHandler):
         def get(self):
-            if self.request.path == '/camera.jpg':
+            if self.request.path == '/teleop/frame.jpg':
+                preview_reads.append(self.request.query)
+                if self.get_query_argument('boot') != 'current':
+                    raise HTTPError(409)
+                if self.get_query_argument('after', '') == 'rgb-12':
+                    self.set_status(204)
+                    return
+                if self.get_query_argument('preview') == 'missing':
+                    self.redirect('/camera.jpg')
+                    return
+                self.set_header('Content-Type', 'image/jpeg')
+                self.set_header('X-Frame-Id', 'rgb-12')
+                self.set_header('X-Stamp-Ns', '12300000000')
+                self.set_header('Cache-Control', 'public')
+                self.finish(source.getvalue())
+            elif self.request.path == '/camera.jpg':
                 self.set_header('Content-Type', 'image/jpeg')
                 self.set_header('X-BTF-Camera-Age-Ms', '65')
                 self.finish(source.getvalue())
@@ -51,6 +67,11 @@ def test_lan_console_keeps_access_checks_and_shares_direct_controls():
             self.finish({'ok': True, 'motion': {'mode': 'armed', 'backend': 'direct', 'lease_held': True}})
 
     class AccessPolicy(RequestHandler):
+        def write(self, chunk):
+            if self.request.path == '/teleop/frame.jpg' and self.get_status() == 200:
+                writes.append(len(chunk))
+            super().write(chunk)
+
         def prepare(self):
             self.set_header('Cache-Control', 'no-store')
             if not self.request.headers.get('X-Test-Session'):
@@ -74,7 +95,8 @@ def test_lan_console_keeps_access_checks_and_shares_direct_controls():
     def rewrite(path, html):
         return html.replace(b'http://127.0.0.1:8770/', b'/paper/')
 
-    lan = SimpleNamespace(Console=AccessPolicy, PAGES={'/'}, GETS={'/', '/status'}, POSTS=set(), rewrite=rewrite)
+    lan = SimpleNamespace(Console=AccessPolicy, PAGES={'/'}, GETS={'/', '/status', '/teleop/frame.jpg'},
+                          POSTS=set(), rewrite=rewrite)
 
     async def run():
         nonlocal paused
@@ -97,6 +119,22 @@ def test_lan_console_keeps_access_checks_and_shares_direct_controls():
             assert (await fetch('/direct/api/unlimited', {})).code == 404
             assert (await fetch('/shutdown', {})).code == 404
             assert (await fetch('/status')).body == b'original handler'
+            uri = '/teleop/frame.jpg?preview=small&boot=current'
+            assert (await fetch(uri, authorized=False)).code == 401
+            assert (await fetch(uri, {})).code == 404
+            assert not preview_reads
+            frame = await fetch(uri)
+            assert preview_reads == ['preview=small&boot=current']
+            assert frame.code == 200 and frame.body == source.getvalue()
+            assert frame.headers['Content-Type'] == 'image/jpeg'
+            assert frame.headers['X-Frame-Id'] == 'rgb-12' and frame.headers['X-Stamp-Ns'] == '12300000000'
+            assert int(frame.headers['Content-Length']) == len(frame.body)
+            assert frame.headers['Cache-Control'] == 'no-store'
+            assert len(writes) > 1 and max(writes) <= 1200
+            assert (await fetch(uri + '&after=rgb-12')).code == 204
+            assert (await fetch(uri.replace('current', 'old'))).code == 409
+            assert (await fetch(uri.replace('small', 'missing'))).code == 502
+            assert (await fetch('/teleop/frame.jpg')).body == b'original handler'
             home = (await fetch('/')).body
             assert b'href="/direct"' in home and b'href="/paper/"' in home
             page = (await fetch('/direct')).body

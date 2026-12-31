@@ -14,6 +14,8 @@
     .media canvas, .chart canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
     #camera { object-fit: contain; cursor: zoom-in; }
     .media[data-live=false] canvas { opacity: .32; }
+    .media[data-buffering=true] canvas { opacity: 1; }
+    .media[data-buffering=true] .overlay { bottom: 14px; color: var(--warn); }
     .overlay { position: absolute; padding: 7px 12px; background: #0f151ded; color: #b6c6d7; border-radius: 8px; }
     #sourceSize { display: none; }
     #videoInfo { color: var(--muted); font-size: 12px; white-space: nowrap; }
@@ -214,6 +216,7 @@
     const codes = new Set(keys.map(key => key.dataset.key));
     const keyboard = new Set(), pointers = new Map();
     const videoTimeout = {{ video_timeout_ms }};
+    const pullPreview = {{ 'true' if pull_preview|default(false) else 'false' }};
     let lease = null, serial = 0, armEpoch = 0, pendingArm = false, renewals = 0;
     let lastInputAt = -Infinity, lastInputFrame = null, inputRttMs = null;
     let status = null, lastState = -Infinity, shownFrame = '', shownAt = -Infinity, notice = '';
@@ -224,6 +227,7 @@
       const options = {cache:'no-store', signal:AbortSignal.timeout(timeout)};
       if (body !== undefined) Object.assign(options, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
       const response = await fetch(path, options), result = await response.json();
+      if (response.status===401 && body===undefined) window.dispatchEvent(new Event('console-unauthorized'));
       if (!response.ok) throw Error(result.error || '车端未响应');
       return result;
     }
@@ -234,6 +238,10 @@
       el('link').dataset.live = online;
       el('link').textContent = online ? (lease ? '本页已接管' : status?.active ? '其他页面已接管' : '车端在线') : '车端连接中断';
       el('media').dataset.live = live;
+      // In observation mode mark a brief gap without flashing the whole canvas.
+      // Driving, recording and the frame ACK always use the original deadline.
+      el('media').dataset.buffering = !live && !lease && !pendingArm && !status?.active &&
+        performance.now()-shownAt < 1000;
       el('overlay').hidden = live;
       el('overlay').textContent = shownFrame ? '画面暂停' : '等待车头画面';
       el('videoInfo').textContent = live ? fps+' FPS · 约 '+Math.round(performance.now()-shownAt)+' ms' : '— FPS';
@@ -340,6 +348,7 @@
         videoBoot = boot;
         clockSamples.length = 0;
         shownAt = -Infinity;
+        shownFrame = '';
         pendingFrame = null;
       }
       // The state request left before the server sampled its monotonic clock.
@@ -361,9 +370,13 @@
       decoding = true;
       let frame;
       try {
-        const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(packet.jpeg) :
-          Uint8Array.from(atob(packet.jpeg), c=>c.charCodeAt(0));
-        frame = await createImageBitmap(new Blob([bytes], {type:'image/jpeg'}));
+        let blob = packet.blob;
+        if (!blob) {
+          const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(packet.jpeg) :
+            Uint8Array.from(atob(packet.jpeg), c=>c.charCodeAt(0));
+          blob = new Blob([bytes], {type:'image/jpeg'});
+        }
+        frame = await createImageBitmap(blob);
         if (source!==stream || !usable(packet)) return;
         // Render the VGA source at 2x without cropping or fabricating intermediate frames.
         const scale=fullView && frame.width===640 && frame.height===480 ? 2 : 1;
@@ -400,6 +413,60 @@
       stream = pendingFrame = null;
       if (!keepDisplay) shownAt = -Infinity;
     }
+    function startPreview() {
+      const requests = new Set(), levels = ['small','normal','native'];
+      let timer, issued, tier = 0, healthy = 0, newest = -Infinity, boot = videoBoot;
+      const source = stream = {
+        close() {
+          clearTimeout(timer);
+          for (const request of requests) request.abort();
+          requests.clear();
+        }
+      };
+      videoCount = 0; fpsStart = performance.now(); fps = '—';
+      async function pull() {
+        if (stream!==source || document.hidden || requests.size>=2) return;
+        if (boot!==videoBoot) { boot=videoBoot; newest=-Infinity; }
+        const currentBoot = boot, recovery = requests.size>0;
+        const request = new AbortController();
+        requests.add(request);
+        issued = performance.now();
+        // A stalled transfer may get one small recovery request. Never queue a stream.
+        if (!recovery) timer=setTimeout(pull,150);
+        const timeout=setTimeout(()=>request.abort(),600);
+        let period = 130;
+        try {
+          const detail=levels[recovery ? 0 : Math.min(tier,fullView ? 2 : 1)];
+          const path='/teleop/frame.jpg?preview='+detail+'&boot='+encodeURIComponent(currentBoot)+
+            '&after='+encodeURIComponent(shownFrame)+(recovery?'&retry=1':'');
+          const response=await fetch(path,{cache:'no-store',signal:request.signal,priority:'low'});
+          if (response.status===204) { period=60; return; }
+          if (!response.ok) throw Error('相机未就绪');
+          const packet={boot:currentBoot,id:response.headers.get('X-Frame-Id'),
+            captured_at:Number(response.headers.get('X-Stamp-Ns'))/1e9,blob:await response.blob()};
+          if (stream!==source || request.signal.aborted || currentBoot!==videoBoot ||
+              !packet.id || !(packet.captured_at>newest)) return;
+          const age=performance.now()-(packet.captured_at*1000+clockOffset);
+          if (age>165 || recovery) tier=0;
+          healthy=age>=0 && age<110 && !lease && !pendingArm && !status?.active ? healthy+1 : 0;
+          if (healthy>=35) { tier=Math.min(tier+1,fullView ? 2 : 1); healthy=0; }
+          period=tier===0 ? 85 : 55;
+          if (!usable(packet)) return;
+          newest=packet.captured_at;
+          pendingFrame=packet;
+          drawFrame();
+        } catch {
+          tier=healthy=0;
+        } finally {
+          clearTimeout(timeout);
+          if (requests.delete(request) && stream===source) {
+            clearTimeout(timer);
+            timer=setTimeout(pull,Math.max(8,(requests.size ? 150 : period)-(performance.now()-issued)));
+          }
+        }
+      }
+      pull();
+    }
     let departing = false;
     window.addEventListener('console-depart', () => {
       if (!lease && !pendingArm) { departing = true; closeVideo(); }
@@ -407,6 +474,10 @@
     window.addEventListener('console-resume', () => { departing = false; ensureVideo(); });
     function ensureVideo(changeRate=false) {
       if (document.hidden || departing) return;
+      if (pullPreview) {
+        if (!stream && videoBoot) startPreview();
+        return;
+      }
       const now = performance.now();
       if (!changeRate && stream && (now-streamStarted < 800 ||
           (stream.readyState!==EventSource.CLOSED && (freshVideo() || status?.unavailable)))) return;

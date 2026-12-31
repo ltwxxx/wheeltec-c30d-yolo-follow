@@ -9,6 +9,7 @@ import re
 from jinja2 import Environment, FileSystemLoader
 from PIL import Image
 from tornado.httpclient import AsyncHTTPClient, HTTPClientError
+from tornado.iostream import StreamClosedError
 from tornado.web import HTTPError
 
 from drive_session import DRIVE_ACTIONS, DRIVE_READS, DriveSession, command_timeout, frame_headers
@@ -120,8 +121,46 @@ def install_routes(lan, templates, viewer='http://127.0.0.1:18769', drive='http:
                     raise HTTPError(503)
             elif path in VIEWER_PAGES and self.request.method == 'GET':
                 await self.viewer_page(path)
+            elif (path == '/teleop/frame.jpg' and self.request.method == 'GET'
+                  and 'preview' in self.request.query_arguments):
+                await self.teleop_preview()
             else:
                 await super().get()
+
+        async def teleop_preview(self):
+            """Pace only the authenticated, on-demand JPEG over the vehicle WLAN."""
+            try:
+                reply = await AsyncHTTPClient().fetch(
+                    viewer + self.request.uri, request_timeout=.5, follow_redirects=False, raise_error=False,
+                )
+            except (OSError, HTTPClientError, asyncio.TimeoutError):
+                raise HTTPError(503)
+            if reply.code in (204, 404, 409, 503):
+                self.set_status(reply.code)
+                return
+            if (reply.code != 200 or reply.headers.get('Content-Type', '').split(';')[0] != 'image/jpeg'
+                    or not reply.body or not reply.headers.get('X-Frame-Id') or not reply.headers.get('X-Stamp-Ns')):
+                raise HTTPError(502)
+            self.set_header('Content-Type', 'image/jpeg')
+            for name in ('X-Frame-Id', 'X-Stamp-Ns'):
+                self.set_header(name, reply.headers[name])
+            self.set_header('Content-Length', len(reply.body))
+            # Leave space for the HTTPS response headers in the first packet. Subsequent
+            # writes should fit a single segment. Tornado restores Nagle after finish().
+            stream = self.request.connection.stream
+            stream.set_nodelay(True)
+            offset, size = 0, 600
+            try:
+                while not stream.closed():
+                    self.write(reply.body[offset:offset + size])
+                    offset += size
+                    if offset >= len(reply.body):
+                        break
+                    await self.flush()
+                    await asyncio.sleep(.002)
+                    size = 1200
+            except StreamClosedError:
+                return
 
         async def viewer_page(self, path):
             try:

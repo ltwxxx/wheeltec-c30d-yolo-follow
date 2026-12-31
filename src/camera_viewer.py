@@ -1071,7 +1071,8 @@ def teleop_conflict():
 def teleop_page():
     if not EDGE_MODEL:
         return '', 404
-    return render_template('teleop.html', video_timeout_ms=round(VIDEO_TIMEOUT * 1000))
+    return render_template('teleop.html', video_timeout_ms=round(VIDEO_TIMEOUT * 1000),
+                           pull_preview=request.headers.get('X-Wheeltec-Direct') == '1')
 
 
 def fresh_teleop_frame(frame):
@@ -1097,6 +1098,20 @@ def teleop_video_frames(period):
         yield previous
 
 
+def teleop_jpeg(encoded, small):
+    """Resize a preview copy without changing the image used for control or recording."""
+    jpeg = base64.b64decode(encoded, validate=True)
+    if not small and len(jpeg) <= 48 * 1024:
+        return jpeg
+    from PIL import Image
+    output = BytesIO()
+    with Image.open(BytesIO(jpeg), formats=['JPEG']) as image:
+        if small:
+            image.thumbnail((224, 168), Image.Resampling.BILINEAR)
+        image.save(output, 'JPEG', quality=40 if small else 58, optimize=True)
+    return output.getvalue()
+
+
 @app.get('/teleop/frames')
 def teleop_frames():
     if not EDGE_MODEL:
@@ -1104,7 +1119,9 @@ def teleop_frames():
     # Old open tabs used fps=60 for native video. Both requests follow the actual camera.
     period = None if request.args.get('fps') in ('30', '60') else EDGE_CAPTURE_PERIOD_S
 
-    frames = teleop_video_frames(period)
+    # Previously opened pages still subscribe to the low-rate SSE feed until reloaded.
+    small = request.args.get('fps') == '10'
+    frames = teleop_video_frames(.1 if small else period)
 
     def events():
         yield b'retry: 150\n\n'
@@ -1113,10 +1130,15 @@ def teleop_frames():
             if not fresh_teleop_frame(frame) or frame['observation_id'] == last_id:
                 yield b': waiting\n\n'
                 continue
+            jpeg = frame['jpeg']
+            if small and len(jpeg) > 8 * 1024:
+                jpeg = base64.b64encode(teleop_jpeg(jpeg, True)).decode('ascii')
+                if not fresh_teleop_frame(frame):
+                    continue
             last_id = frame['observation_id']
             with lock:
                 teleop.offered_frame(frame)
-            packet = dict(boot=BOOT_MARKER, id=last_id, captured_at=frame['captured_at'], jpeg=frame['jpeg'])
+            packet = dict(boot=BOOT_MARKER, id=last_id, captured_at=frame['captured_at'], jpeg=jpeg)
             yield b'data: ' + json.dumps(packet, separators=(',', ':')).encode() + b'\n\n'
 
     response = Response(events(), mimetype='text/event-stream', headers={'X-Accel-Buffering': 'no'})
@@ -1124,8 +1146,39 @@ def teleop_frames():
     return response
 
 
+def latest_teleop_preview(detail):
+    """Deliver one exposure on demand, with no stream backlog on slow wireless links."""
+    if not EDGE_MODEL or detail not in ('small', 'normal', 'native'):
+        return '', 404
+    if request.args.get('boot') != BOOT_MARKER:
+        return '', 409
+    frames = teleop_video_frames(None if detail == 'native' else EDGE_CAPTURE_PERIOD_S)
+    try:
+        frame = next(frames, None)
+    finally:
+        frames.close()
+    if not fresh_teleop_frame(frame) or request.args.get('after') == frame['observation_id']:
+        return '', 204
+
+    # Keep JPEG processing outside the control lock. The small rendition still
+    # identifies the exact RGB exposure that must be acknowledged by the driver.
+    jpeg = teleop_jpeg(frame['jpeg'], detail == 'small')
+    with lock:
+        if not fresh_teleop_frame(frame):
+            return '', 204
+        teleop.offered_frame(frame)
+    # Both gateway paths forward these headers. This is the same monotonic
+    # clock as /teleop/state, never the time the HTTP response was written.
+    return Response(jpeg, mimetype='image/jpeg', headers={
+        'X-Frame-Id': frame['observation_id'],
+        'X-Stamp-Ns': str(int(frame['captured_at'] * 1_000_000_000)),
+    })
+
+
 @app.get('/teleop/frame.jpg')
 def teleop_frame():
+    if 'preview' in request.args:
+        return latest_teleop_preview(request.args['preview'])
     with lock:
         frame = passage.frame
         if not fresh_teleop_frame(frame):

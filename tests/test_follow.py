@@ -519,6 +519,72 @@ def test_teleop_fullscreen_is_per_stream_and_does_not_change_detection(viewer, m
     assert not viewer.teleop.token and viewer.pending_command is None
 
 
+def test_teleop_on_demand_preview_preserves_exposure_and_rejects_stale_frames(viewer, monkeypatch):
+    import base64
+    from io import BytesIO
+
+    image = BytesIO()
+    Image.new('RGB', (320, 240), 'navy').save(image, 'JPEG')
+    stamp = '1796807627566233959'
+    frame = dict(observation_id=stamp, captured_at=12.25, preview=True,
+                 jpeg=base64.b64encode(image.getvalue()).decode('ascii'))
+    closed = []
+
+    def frames(period):
+        try:
+            yield frame
+            pytest.fail('A snapshot must not wait for further frames')
+        finally:
+            closed.append(period)
+
+    monkeypatch.setattr(viewer, 'teleop_video_frames', frames)
+    monkeypatch.setattr(viewer, 'time', types.SimpleNamespace(monotonic=lambda: 12.3))
+    client = viewer.app.test_client()
+    page = client.get('/teleop', headers={'X-Wheeltec-Direct': '1'})
+    assert b'const pullPreview = true;' in page.data
+    assert b'const pullPreview = false;' in client.get('/teleop').data
+    uri = '/teleop/frame.jpg?preview=small&boot='
+    assert client.get(uri + 'old').status_code == 409 and not closed
+    uri += viewer.BOOT_MARKER
+    response = client.get(uri)
+    assert response.status_code == 200 and response.mimetype == 'image/jpeg'
+    assert response.headers['X-Frame-Id'] == stamp
+    assert response.headers['X-Stamp-Ns'] == '12250000000'
+    assert response.headers['Cache-Control'] == 'no-store'
+    assert Image.open(BytesIO(response.data)).size == (224, 168)
+    assert list(viewer.teleop.frames) == [(stamp, 12.25)]
+    assert client.get(uri + '&after=' + stamp).status_code == 204
+    assert client.get(uri.replace('small', 'normal')).data == image.getvalue()
+    frame.update(observation_id='stale', captured_at=11.8)
+    assert client.get(uri.replace('small', 'native')).status_code == 204
+    assert closed == [viewer.EDGE_CAPTURE_PERIOD_S] * 3 + [None]
+    assert list(viewer.teleop.frames) == [(stamp, 12.25)]
+    assert not viewer.teleop.token and viewer.pending_command is None
+
+
+def test_legacy_low_bandwidth_receiver_gets_smaller_copy_with_same_id(viewer, monkeypatch):
+    import base64
+    from io import BytesIO
+
+    source = BytesIO()
+    Image.fromarray(np.random.default_rng(12).integers(0, 255, (240, 320), dtype=np.uint8)).save(source, 'JPEG')
+    frame = dict(observation_id='rgb-42', captured_at=10., preview=True,
+                 jpeg=base64.b64encode(source.getvalue()).decode('ascii'))
+
+    def frames(period):
+        yield frame
+
+    monkeypatch.setattr(viewer, 'teleop_video_frames', frames)
+    monkeypatch.setattr(viewer, 'time', types.SimpleNamespace(monotonic=lambda: 10.02))
+    with viewer.app.test_client().get('/teleop/frames?fps=10', buffered=False) as response:
+        chunks = iter(response.response)
+        assert next(chunks).startswith(b'retry:')
+        packet = json.loads(next(chunks)[6:])
+        assert packet['id'] == 'rgb-42' and packet['captured_at'] == 10.
+        assert len(packet['jpeg']) < len(frame['jpeg'])
+        assert Image.open(BytesIO(base64.b64decode(packet['jpeg']))).size == (224, 168)
+
+
 def test_manual_http_drive_exclusive_dispatch_stop_and_late_commands(viewer, monkeypatch):
     client = viewer.app.test_client()
     now = viewer.time.monotonic()
