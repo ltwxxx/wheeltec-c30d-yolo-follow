@@ -6,7 +6,7 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 from jinja2 import Environment, FileSystemLoader
 from yarl import URL
 
-from drive_session import DRIVE_ACTIONS, DRIVE_READS, DriveSession, command_timeout
+from drive_session import DRIVE_ACTIONS, DRIVE_READS, DriveSession, command_timeout, frame_headers
 
 
 PAGES = {'/', '/teleop', '/lab', '/room'}
@@ -96,7 +96,9 @@ class Gateway:
             expected = 'image/jpeg' if resource == 'camera.jpg' and result.status == 200 else 'application/json'
             if result.content_type != expected:
                 return error('直驱服务响应格式错误', 502)
-            return web.Response(body=await result.read(), status=result.status, content_type=expected)
+            body = await result.read()
+            headers = frame_headers(body, result.headers) if expected == 'image/jpeg' else None
+            return web.Response(body=body, status=result.status, content_type=expected, headers=headers)
 
     async def send(self, action, payload):
         timeout = command_timeout(action)

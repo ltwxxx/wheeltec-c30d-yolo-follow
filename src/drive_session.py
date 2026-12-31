@@ -1,4 +1,5 @@
 """Direct-drive limits and page ownership shared by desktop and vehicle gateways."""
+from hashlib import blake2s
 import secrets
 import time
 
@@ -12,6 +13,16 @@ DRIVE_ACTIONS = {
 MAX_SPEED = 1.0
 MAX_TURN = 2.5
 MAX_SPIN = 4.0
+
+
+def frame_headers(jpeg, headers):
+    # Identify the source JPEG, not a resized rendition. A retry at a different
+    # quality must never renew the video watchdog for a frozen camera.
+    result = {'X-Wheeltec-Frame': blake2s(jpeg, digest_size=12).hexdigest()}
+    age = headers.get('X-BTF-Camera-Age-Ms')
+    if age is not None:
+        result['X-BTF-Camera-Age-Ms'] = age if age.isascii() and age.isdecimal() else 'invalid'
+    return result
 
 
 def command_timeout(action):

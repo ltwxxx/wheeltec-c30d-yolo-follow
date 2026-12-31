@@ -60,7 +60,7 @@ def test_page_is_passive_and_controls_are_scoped():
     async def robot(request):
         calls.append((request.path, await request.json() if request.method == 'POST' else None))
         if request.path == '/api/camera.jpg':
-            return web.Response(body=b'frame', content_type='image/jpeg')
+            return web.Response(body=b'frame', content_type='image/jpeg', headers={'X-BTF-Camera-Age-Ms': '21'})
         return web.json_response({'ok': True, 'motion': ARMED})
 
     async def run():
@@ -70,7 +70,10 @@ def test_page_is_passive_and_controls_are_scoped():
             assert 'href="/direct" aria-current="page"' in page and 'href="/teleop"' in page
             assert response.headers['X-Frame-Options'] == 'DENY'
             assert (await (await client.get('/direct/api/state')).json())['motion'] == ARMED
-            assert await (await client.get('/direct/api/camera.jpg')).read() == b'frame'
+            frame = await client.get('/direct/api/camera.jpg?quality=low')
+            assert await frame.read() == b'frame'
+            assert frame.headers['X-BTF-Camera-Age-Ms'] == '21'
+            assert frame.headers['X-Wheeltec-Frame']
             assert calls == [('/api/state', None), ('/api/camera.jpg', None)]
             assert (await client.get('/direct', headers={'Host': 'untrusted'})).status == 400
             path = '/direct/api/'

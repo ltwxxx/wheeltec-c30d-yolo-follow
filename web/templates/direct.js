@@ -6,19 +6,29 @@
   const inputs = new Map();
   const arrows = new Map([['ArrowUp','W'],['ArrowLeft','A'],['ArrowDown','S'],['ArrowRight','D']]);
   let owner = '', pending = '', message = '', state = null, epoch = 0;
-  let lastFrame = -Infinity, lastStatus = -Infinity, cameraUrl = '', speed = .25;
-  let sending = false, changed = false, polling = false, beating = false, guide = true;
+  let lastFrame = -Infinity, lastStatus = -Infinity, frameId = '', speed = .25;
+  let sending = false, changed = false, beating = false, guide = true;
+  const camera = el('camera'), context = camera.getContext('2d', {alpha:false});
+  const qualities = ['low','medium','high'], draws = [];
+  const frameRequests = new Set();
+  let quality = 0, fastFrames = 0, frameTimer, lastRequest, lastDrawRequest = -Infinity, statusRequest;
+  let suspended = document.hidden;
   const switchHint = '直驱正在使用底盘。请先点「停车并释放」，再切换页面。';
-  const fresh = () => !document.hidden && performance.now()-lastFrame < 850;
+  const fresh = () => !suspended && !document.hidden && performance.now()-lastFrame < 850;
   const online = () => performance.now()-lastStatus < 1600;
-  const ready = () => !!owner && online() && fresh() && !pending && document.hasFocus();
+  const cameraOK = () => {
+    const info = state?.sensor?.camera_stream;
+    return info?.available === true && Number.isFinite(info.age_ms) && info.age_ms >= 0 && info.age_ms <= 750;
+  };
+  const ready = () => !!owner && online() && fresh() && cameraOK() && !pending && document.hasFocus();
   const format = n => Number.isFinite(n) ? n.toFixed(2) : '—';
   const show = (id, value) => { if (el(id).textContent !== value) el(id).textContent = value; };
 
-  async function api(action, data, timeout=2000) {
-    const init = {cache:'no-store', signal:AbortSignal.timeout(timeout)};
+  async function api(action, data, timeout=2000, signal=AbortSignal.timeout(timeout)) {
+    const init = {cache:'no-store', signal};
     if (data) Object.assign(init, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
     const response = await fetch('/direct/api/'+action, init);
+    if (action === 'state' && response.status === 401) window.dispatchEvent(new Event('console-unauthorized'));
     const result = await response.json();
     if (!response.ok || result.ok === false) throw Error(result.error || '车端未响应');
     return result;
@@ -31,7 +41,6 @@
     const locked = connected && m?.mode === 'estop';
     const safety = connected ? m?.safety : null;
     const cmd = connected ? m?.last_command : null;
-    const camera = state?.sensor?.camera_stream;
     show('connection', connected ? '已连接' : '等待连接');
     el('connection').dataset.tone = connected ? 'good' : 'warn';
     show('volts', format(safety?.voltage)+' V');
@@ -41,8 +50,10 @@
     show('turn', format(cmd?.turn_rad_s));
     show('feed', live ? '实时画面' : '画面暂停');
     el('feed').dataset.tone = live ? 'good' : '';
-    show('stream', live && camera ? (camera.rate_hz || 0).toFixed(1)+' FPS · '+Math.round(camera.age_ms || 0)+' ms' : '— FPS');
-    el('camera').hidden = !live;
+    const now = performance.now();
+    while (draws.length && now-draws[0] >= 1000) draws.shift();
+    show('stream', live ? draws.length+' FPS · '+Math.round(now-lastFrame)+' ms' : '— FPS');
+    camera.hidden = !live;
     el('waiting').hidden = live;
     el('aim').hidden = !guide || !live;
     show('cameraNote', connected ? '等待最新相机画面…' : '等待小车连接…');
@@ -51,7 +62,7 @@
       button.classList.toggle('down', [...inputs.values()].includes(button.dataset.key));
     }
     el('arm').hidden = !!owner || !!active || !!reset;
-    el('arm').disabled = !!pending || !connected || !live || state?.can_arm !== true || m?.mode !== 'idle';
+    el('arm').disabled = !!pending || !connected || !live || !cameraOK() || state?.can_arm !== true || m?.mode !== 'idle';
     el('release').disabled = !!(pending && pending !== 'arm') || (!owner && !active && pending !== 'arm');
     el('reset').hidden = !reset;
     el('reset').disabled = !!pending;
@@ -70,7 +81,7 @@
     } else if (state?.can_arm !== true) {
       title = '暂时无法接管';
       note = state?.gate_summary?.blocked?.join(' · ') || state?.control_error || '等待车端预检通过。';
-    } else if (!live) {
+    } else if (!live || !cameraOK()) {
       title = '等待实时画面'; note = '相机恢复后才可接管。';
     }
     if (pending) {
@@ -85,48 +96,98 @@
   }
 
   async function refresh() {
-    if (polling || document.hidden) return;
-    polling = true;
+    if (statusRequest || suspended || document.hidden) return;
+    const request = statusRequest = new AbortController();
+    const timeout = setTimeout(() => request.abort(), 1300);
     const start = performance.now();
     try {
-      const value = await api('state', undefined, 1300);
+      const value = await api('state', undefined, 1300, request.signal);
+      if (request.signal.aborted || performance.now()-start >= 1300) return;
       if (!value.motion) throw Error('没有直驱状态');
       state = value;
       if (!state.motion.lease_held && message === switchHint) message = '';
       lastStatus = start;
-      const cam = value.sensor?.camera_stream;
-      if (!cam?.available || cam.age_ms > 750) lastFrame = -Infinity;
       el('log').replaceChildren(...(value.motion.logs || []).slice(-20).reverse().map(event => {
         const item = document.createElement('li'), stamp = document.createElement('time');
         stamp.textContent = event.at; stamp.className = 'mono';
         item.append(stamp, event.msg); return item;
       }));
     } catch { /* Stale status disarms locally even while the request retries. */ }
-    finally { polling = false; paint(); }
+    finally {
+      clearTimeout(timeout);
+      if (statusRequest === request) statusRequest = null;
+      paint();
+    }
   }
 
   async function cameraLoop() {
-    if (!document.hidden) {
-      const start = performance.now();
-      let url;
-      try {
-        const response = await fetch('/direct/api/camera.jpg', {cache:'no-store', signal:AbortSignal.timeout(1100)});
-        if (!response.ok) throw Error('无画面');
-        url = URL.createObjectURL(await response.blob());
-        const image = new Image();
-        image.src = url;
-        await image.decode();
-        if (performance.now()-start < 800 && !document.hidden && state?.sensor?.camera_stream?.available &&
-            state.sensor.camera_stream.age_ms <= 750) {
-          if (cameraUrl) URL.revokeObjectURL(cameraUrl);
-          el('camera').src = cameraUrl = url;
-          url = null;
-          lastFrame = start;
-        }
-      } catch { /* The watchdog hides stale frames. */ }
-      finally { if (url) URL.revokeObjectURL(url); }
+    if (suspended || document.hidden || frameRequests.size >= 2) return;
+    // A stalled TCP connection should not consume the whole video deadline.
+    // Permit one small recovery read after 300 ms, never a queue of retries.
+    const request = new AbortController(), backup = frameRequests.size > 0;
+    frameRequests.add(request);
+    if (!backup) frameTimer = setTimeout(cameraLoop, 300);
+    const timeout = setTimeout(() => request.abort(), 1100);
+    const start = lastRequest = performance.now();
+    let image, received = false;
+    try {
+      const tier = backup ? 'low&retry=1' : qualities[quality];
+      const response = await fetch('/direct/api/camera.jpg?quality='+tier,
+        {cache:'no-store', signal:request.signal, priority:'low'});
+      if (!response.ok) return;
+      const id = response.headers.get('X-Wheeltec-Frame');
+      const ageHeader = response.headers.get('X-BTF-Camera-Age-Ms');
+      const blob = await response.blob();
+      if (!id || id === frameId || request.signal.aborted) return;
+      // Old hubs don't report JPEG age. In that case require fresh sensor telemetry too.
+      if (ageHeader === null && (!online() || !cameraOK())) return;
+      const age = ageHeader === null ? state.sensor.camera_stream.age_ms : Number(ageHeader);
+      if (!Number.isFinite(age) || age < 0 || age > 750) return;
+      image = await createImageBitmap(blob);
+      const now = performance.now();
+      if (request.signal.aborted || suspended || document.hidden || now-start >= 800 || now-start+age >= 850 ||
+          id === frameId || start <= lastDrawRequest || start-age <= lastFrame) return;
+      if (camera.width !== image.width || camera.height !== image.height) {
+        camera.width = image.width; camera.height = image.height;
+      }
+      context.drawImage(image, 0, 0);
+      frameId = id;
+      lastDrawRequest = start;
+      lastFrame = start-age;
+      draws.push(now);
+      received = true;
+    } catch { /* Retry an interrupted connection without extending the frame deadline. */ }
+    finally {
+      clearTimeout(timeout);
+      image?.close();
+      if (frameRequests.delete(request)) {
+        clearTimeout(frameTimer);
+        const elapsed = performance.now()-start;
+        // Drop quality quickly, probe upgrades only when idle.
+        if (!received || elapsed > 210) quality = Math.max(0, quality-1);
+        fastFrames = received && elapsed < 95 && !owner && !pending && !state?.motion?.lease_held ? fastFrames+1 : 0;
+        if (fastFrames >= 25) { quality = Math.min(qualities.length-1, quality+1); fastFrames = 0; }
+        const period = frameRequests.size ? 300 : received ? [120,95,80][quality] : 160;
+        frameTimer = setTimeout(cameraLoop, Math.max(10, period-(performance.now()-lastRequest)));
+      }
     }
-    setTimeout(cameraLoop, document.hidden ? 450 : 120);
+  }
+
+  function suspend() {
+    suspended = true;
+    clearTimeout(frameTimer);
+    for (const request of frameRequests) request.abort();
+    frameRequests.clear();
+    statusRequest?.abort(); statusRequest = null;
+    lastFrame = lastStatus = lastDrawRequest = -Infinity;
+    draws.length = 0;
+    quality = fastFrames = 0;
+    paint();
+  }
+  function resume() {
+    if (document.hidden || !suspended) return;
+    suspended = false;
+    refresh(); cameraLoop();
   }
 
   function leave() {
@@ -150,7 +211,7 @@
       if (current !== epoch) return;
       if (action === 'arm') {
         owner = response.owner;
-        if (!online() || !fresh() || !document.hasFocus()) leave();
+        if (!online() || !fresh() || !cameraOK() || !document.hasFocus()) leave();
       }
     } catch (err) {
       if (current === epoch) message = '操作未确认 · '+err.message;
@@ -212,8 +273,11 @@
     button.oncontextmenu = e => e.preventDefault();
   }
   window.addEventListener('blur', leave);
-  window.addEventListener('pagehide', leave);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) leave(); else refresh(); });
+  window.addEventListener('pagehide', () => { leave(); suspend(); });
+  window.addEventListener('pageshow', resume);
+  window.addEventListener('console-depart', () => { if (!owner && !pending) suspend(); });
+  window.addEventListener('console-resume', resume);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { leave(); suspend(); } else resume(); });
   el('arm').onclick = () => operate('arm');
   el('release').onclick = () => operate('stop');
   el('stop').onclick = () => operate('estop');

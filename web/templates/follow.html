@@ -727,13 +727,16 @@
       }
     }
 
+    let departing = false;
+    window.addEventListener('console-depart', () => { departing = true; previewRequest?.abort(); });
+    window.addEventListener('console-resume', () => { departing = false; if (snapshots) refreshPreview(); });
     async function refreshPreview() {
-      if (document.visibilityState !== 'visible' || !pageState?.video || pendingActions || previewRequest) return;
+      if (departing || document.visibilityState !== 'visible' || !pageState?.video || pendingActions || previewRequest) return;
       const controller = new AbortController();
       previewRequest = controller;
       const deadline = setTimeout(() => controller.abort(), 850);
       try {
-        const response = await fetch('/preview.jpg', {cache: 'no-store', signal: controller.signal});
+        const response = await fetch('/preview.jpg', {cache: 'no-store', signal: controller.signal, priority: 'low'});
         if (!response.ok) return;
         const blob = await response.blob();
         if (controller.signal.aborted || !pageState?.video || pendingActions) return;
@@ -985,6 +988,7 @@
       refreshing = true;
       try {
         const response = await fetch('/status', {cache: 'no-store', signal: AbortSignal.timeout(1800)});
+        if (response.status === 401) window.dispatchEvent(new Event('console-unauthorized'));
         if (!response.ok) throw new Error('状态读取失败');
         const s = await response.json();
         const session = s.start_status?.[0];

@@ -400,8 +400,13 @@
       stream = pendingFrame = null;
       if (!keepDisplay) shownAt = -Infinity;
     }
+    let departing = false;
+    window.addEventListener('console-depart', () => {
+      if (!lease && !pendingArm) { departing = true; closeVideo(); }
+    });
+    window.addEventListener('console-resume', () => { departing = false; ensureVideo(); });
     function ensureVideo(changeRate=false) {
-      if (document.hidden) return;
+      if (document.hidden || departing) return;
       const now = performance.now();
       if (!changeRate && stream && (now-streamStarted < 800 ||
           (stream.readyState!==EventSource.CLOSED && (freshVideo() || status?.unavailable)))) return;

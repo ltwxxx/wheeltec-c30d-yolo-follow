@@ -1,8 +1,11 @@
 """Exercise the LAN UI with a stand-in HTTPS access policy and simulated car."""
 import asyncio
+import gzip
+from io import BytesIO
 import json
 from types import SimpleNamespace
 
+from PIL import Image
 from tornado.httpclient import AsyncHTTPClient
 from tornado.httpserver import HTTPServer
 from tornado.testing import bind_unused_port
@@ -23,14 +26,20 @@ def test_mobile_links_avoid_a_phone_loopback_and_duplicate_direct_tabs():
 def test_lan_console_keeps_access_checks_and_shares_direct_controls():
     calls = []
     paused = False
+    source = BytesIO()
+    Image.new('RGB', (640, 480), 'teal').save(source, 'JPEG')
 
     class Robot(RequestHandler):
         def get(self):
-            if self.request.path == '/api/camera.jpg':
+            if self.request.path == '/camera.jpg':
+                self.set_header('Content-Type', 'image/jpeg')
+                self.set_header('X-BTF-Camera-Age-Ms', '65')
+                self.finish(source.getvalue())
+            elif self.request.path == '/api/camera.jpg':
                 self.set_header('Content-Type', 'image/jpeg')
                 self.finish(b'frame')
             elif self.request.path == '/api/state':
-                self.finish({'state': 'idle'})
+                self.finish({'state': 'idle', 'detail': 'live' * 800})
             elif paused:
                 raise HTTPError(404)
             else:
@@ -43,6 +52,7 @@ def test_lan_console_keeps_access_checks_and_shares_direct_controls():
 
     class AccessPolicy(RequestHandler):
         def prepare(self):
+            self.set_header('Cache-Control', 'no-store')
             if not self.request.headers.get('X-Test-Session'):
                 raise HTTPError(401)
             paths = lan.GETS if self.request.method == 'GET' else lan.POSTS
@@ -69,14 +79,15 @@ def test_lan_console_keeps_access_checks_and_shares_direct_controls():
     async def run():
         nonlocal paused
         robot, upstream = serve(Robot)
-        install_routes(lan, TEMPLATES_DIR, upstream, upstream)
+        install_routes(lan, TEMPLATES_DIR, upstream, upstream, upstream)
         gateway, url = serve(lan.Console)
         client = AsyncHTTPClient()
 
-        async def fetch(path, body=None, authorized=True):
+        async def fetch(path, body=None, authorized=True, headers=None):
             return await client.fetch(
                 url + path, method='POST' if body is not None else 'GET',
-                headers={'X-Test-Session': 'ok'} if authorized else {},
+                headers={**({'X-Test-Session': 'ok'} if authorized else {}), **(headers or {})},
+                decompress_response=False,
                 body=json.dumps(body) if body is not None else None, follow_redirects=False, raise_error=False,
             )
 
@@ -90,13 +101,36 @@ def test_lan_console_keeps_access_checks_and_shares_direct_controls():
             assert b'href="/direct"' in home and b'href="/paper/"' in home
             page = (await fetch('/direct')).body
             assert b'aria-keyshortcuts="Escape"' in page and b'href="/paper/"' in page
+            encoding = {'Accept-Encoding': 'br, gzip'}
+            compressed = await fetch('/direct', headers=encoding)
+            assert compressed.headers['Content-Encoding'] == 'gzip'
+            assert 'Accept-Encoding' in compressed.headers['Vary']
+            assert 'no-cache' in compressed.headers['Cache-Control']
+            assert gzip.decompress(compressed.body) == page
+            check = dict(encoding, **{'If-None-Match': compressed.headers['Etag']})
+            assert (await fetch('/direct', headers=check)).code == 304
+            assert (await fetch('/direct', headers=check, authorized=False)).code == 401
+            assert (await fetch('/direct', headers={'Accept-Encoding': 'gzip;q=0'})).body == page
+            info = await fetch('/direct/api/state', headers=encoding)
+            assert info.headers['Cache-Control'] == 'no-store'
+            assert json.loads(gzip.decompress(info.body))['state'] == 'idle'
             assert json.loads((await fetch('/direct/api/state')).body)['state'] == 'idle'
             assert (await fetch('/direct/api/camera.jpg')).body == b'frame'
+            ids = set()
+            for tier, width in [('low', 256), ('medium', 384), ('high', 640)]:
+                frame = await fetch('/direct/api/camera.jpg?quality=' + tier, headers=encoding)
+                assert frame.headers['Cache-Control'] == 'no-store'
+                assert frame.headers['X-BTF-Camera-Age-Ms'] == '65'
+                assert 'Content-Encoding' not in frame.headers
+                ids.add(frame.headers['X-Wheeltec-Frame'])
+                assert Image.open(BytesIO(frame.body)).size == (width, width * 3 // 4)
+            assert len(ids) == 1
+            assert (await fetch('/direct/api/camera.jpg?quality=low', authorized=False)).code == 401
             assert (await fetch('/direct/api/manual', {'owner': 'wrong'})).code == 409
             assert calls == []
             owner = json.loads((await fetch('/direct/api/arm', {})).body)['owner']
             paused = True
-            assert (await fetch('/')).headers['Location'] == '/direct?paused=1'
+            assert (await fetch('/', headers=check)).headers['Location'] == '/direct?paused=1'
             assert (await fetch('/direct')).code == 200
             assert (await fetch('/direct/api/heartbeat', {'owner': owner})).code == 200
             assert (await fetch('/direct/api/estop', {})).code == 200

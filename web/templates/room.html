@@ -310,7 +310,15 @@ canvas.onclick=async e=>{
  if(Math.hypot(dx,dy)<2){message('两个点过近，请重新设置位姿');return;}
  try{await api('initial',{pose:[map.origin[0]+a[0]*map.width*map.resolution,map.origin[1]+(1-a[1])*map.height*map.resolution,Math.atan2(dy,dx)]});message('位姿已提交，等待 AMCL 定位。');}catch(e){message(e.message);}
 };
-async function readCoverage(){try{const r=await fetch('/status',{cache:'no-store'}),s=await r.json();coverage=(s.patrol||s.last_patrol)?.coverage;draw();}catch{}}
+let readingCoverage=false;
+async function readCoverage(){
+ if(document.hidden||readingCoverage||document.querySelector('.nav [aria-busy]'))return;
+ readingCoverage=true;
+ try{
+   const r=await fetch('/status',{cache:'no-store',signal:AbortSignal.timeout(1800)}),s=await r.json();
+   coverage=(s.patrol||s.last_patrol)?.coverage;draw();
+ }catch{}finally{readingCoverage=false;}
+}
 by('refresh').click();setInterval(readCoverage,2000);
 </script>
 {% endblock %}

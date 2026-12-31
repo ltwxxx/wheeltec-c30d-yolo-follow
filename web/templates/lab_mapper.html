@@ -68,7 +68,7 @@
     <div class="panels" id="sensors">
       <section class="card">
         <div class="card-head"><h2 class="row">{{ icon('camera') }}前视相机</h2><span class="badge" id="camera-state">等待图像</span></div>
-        <div class="view"><img id="camera" src="/video" alt="小车前视相机实时画面"></div>
+        <div class="view"><img id="camera" fetchpriority="low" alt="小车前视相机实时画面"></div>
         <p class="meta">查看车头画面时不会发送驾驶指令。</p>
       </section>
       <section class="card">
@@ -196,17 +196,17 @@
       try{await refreshModel();}
       catch(error){modelData=null;drawModel();by('model-state').textContent='等待三维模型';}
     }
-    async function pollScan(){
+    async function pollScan(signal){
       try{
-        scanData=await api('scan');
+        scanData=await api('scan',{signal});
         by('scan-state').textContent=scanData.scan_age==null?'无扫描':`${scanData.ranges.length} 束 · ${(scanData.scan_age*1000).toFixed(0)} ms`;
         drawScan();
-      }catch(error){by('scan-state').textContent='雷达离线';scanData=null;drawScan();}
+      }catch(error){if(!signal.aborted){by('scan-state').textContent='雷达离线';scanData=null;drawScan();}}
     }
-    async function pollCloud(){
+    async function pollCloud(signal){
       if(!mappingActive&&mapData?.mode!=='mapping')return;
       try{
-        const frame=await api('cloud');
+        const frame=await api('cloud',{signal});
         if(frame.stamp===lastCloudStamp)return;
         lastCloudStamp=frame.stamp;
         for(const point of frame.points){
@@ -215,7 +215,7 @@
         }
         by('cloud-state').textContent=`RGB-D ${cloudVoxels.size.toLocaleString()} 点`;
         drawModel();
-      }catch(error){by('cloud-state').textContent='等待 map TF';}
+      }catch(error){if(!signal.aborted)by('cloud-state').textContent='等待 map TF';}
     }
     async function postAction(path,label){
       if(busy)return;busy=true;by('start').disabled=by('stop').disabled=true;
@@ -255,6 +255,34 @@
     modelCanvas.addEventListener('pointerup',()=>orbit.drag=null);modelCanvas.addEventListener('pointercancel',()=>orbit.drag=null);
     modelCanvas.addEventListener('wheel',event=>{event.preventDefault();orbit.zoom=Math.max(.35,Math.min(4,orbit.zoom*Math.exp(-event.deltaY*.001)));drawModel();},{passive:false});
     by('camera').addEventListener('load',()=>by('camera-state').textContent='实时画面');by('camera').addEventListener('error',()=>by('camera-state').textContent='视频离线');
-    refreshMap();pollScan();pollCloud();setInterval(pollScan,250);setInterval(pollCloud,1000);setInterval(()=>{if(mappingActive||mapData)refreshMap();},3000);
+    // One outstanding read per feed, even when Wi-Fi is slower than the polling interval.
+    const reads=new Map();
+    let departing=false;
+    async function poll(feed){
+      if(document.hidden||departing||reads.has(feed))return;
+      const request=new AbortController();
+      reads.set(feed,request);
+      try{await feed(request.signal);}
+      finally{if(reads.get(feed)===request)reads.delete(feed);}
+    }
+    function syncPreview(){
+      const video=by('camera');
+      if(document.hidden||departing){
+        video.removeAttribute('src');
+        for(const [feed,request] of reads){
+          if(feed!==refreshMap){request.abort();reads.delete(feed);}
+        }
+        return;
+      }
+      if(!video.hasAttribute('src'))video.src='/video';
+      poll(refreshMap);poll(pollScan);poll(pollCloud);
+    }
+    window.addEventListener('console-depart',()=>{departing=true;syncPreview();});
+    window.addEventListener('console-resume',()=>{departing=false;syncPreview();});
+    document.addEventListener('visibilitychange',syncPreview);
+    syncPreview();
+    setInterval(()=>poll(pollScan),250);
+    setInterval(()=>poll(pollCloud),1000);
+    setInterval(()=>{if(mappingActive||mapData)poll(refreshMap);},3000);
   </script>
 {% endblock %}

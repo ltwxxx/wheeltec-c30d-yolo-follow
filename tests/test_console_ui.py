@@ -103,3 +103,42 @@ def test_console_scripts_parse_after_rendering(name, edge):
     scripts = re.findall(r'<script\b[^>]*>(.*?)</script>', view.html, re.DOTALL)
     assert scripts
     subprocess.run(['node', '--check'], input='\n'.join(scripts), encoding='utf-8', check=True)
+
+
+@pytest.mark.skipif(not shutil.which('node'), reason='Node.js required for navigation events')
+def test_navigation_suspends_previews_only_for_confirmed_same_tab_clicks():
+    script = re.search(r'<script id="navigation">(.*?)</script>', Console().html, re.DOTALL).group(1)
+    harness = r"""
+const assert = require('node:assert/strict');
+const events = [], handlers = {}, reads = [];
+let resume;
+const link = {
+  hasAttribute(){return false},
+  setAttribute(name, value){this[name]=value},
+  removeAttribute(name){delete this[name]}
+};
+require('node:vm').runInNewContext(require('node:fs').readFileSync(0,'utf8'), {
+  window:{
+    addEventListener(name, fn){handlers[name]=fn},
+    dispatchEvent(e){events.push(e.type)}
+  },
+  Event:class{constructor(type){this.type=type}},
+  document:{hidden:false}, location:{protocol:'https:',pathname:'/direct'},
+  AbortSignal, fetch:async(path,opts)=>reads.push([path,opts.method||'GET']),
+  clearTimeout(){}, setTimeout(fn){resume=fn}
+});
+const click = args=>handlers.click({target:{closest:()=>link}, ...args});
+click({defaultPrevented:true}); // Direct control has deliberately blocked the switch.
+click({ctrlKey:true});click({metaKey:true});click({button:1});
+assert.deepEqual(events,[]);
+click({});
+assert.equal(link['aria-busy'],'true');
+assert.deepEqual(events,['console-depart']);
+resume(); // The user cancelled navigation.
+assert.equal(link['aria-busy'],undefined);
+click({});handlers.pageshow();handlers.pageshow();
+assert.deepEqual(events,['console-depart','console-resume','console-depart','console-resume']);
+handlers['console-unauthorized']();handlers['console-unauthorized']();
+assert.deepEqual(reads,[['/direct','GET']]);
+"""
+    subprocess.run(['node', '-e', harness], input=script, encoding='utf-8', check=True, timeout=10)

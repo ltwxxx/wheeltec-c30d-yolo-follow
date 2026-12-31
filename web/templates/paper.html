@@ -946,6 +946,8 @@
       poll();
     }
     document.addEventListener('visibilitychange', () => document.hidden ? suspend() : resume());
+    window.addEventListener('console-depart',suspend);
+    window.addEventListener('console-resume',resume);
     window.addEventListener('pagehide',suspend);
     window.addEventListener('pageshow',e => { if (e.persisted) resume(); });
     selectView(reviewing);

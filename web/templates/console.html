@@ -52,7 +52,8 @@
     .brand small { color: var(--muted); font: bold 12px/1 var(--numeric); border: 1px solid var(--edge); padding: 5px 7px; border-radius: 6px; }
     .nav { align-self: stretch; margin-right: auto; gap: clamp(4px, 1.2vw, 20px); min-width: 0; overflow-x: auto; scrollbar-width: none; }
     .nav a { height: 100%; color: var(--muted); font-weight: 550; text-decoration: none; padding-inline: 8px; position: relative; white-space: nowrap; }
-    .nav a:hover, .nav [aria-current] { color: var(--accent); }
+    .nav a:hover, .nav [aria-current], .nav [aria-busy] { color: var(--accent); }
+    .nav [aria-busy] { cursor: progress; box-shadow: inset 0 -3px var(--accent); }
     .nav [aria-current]::after { content: ""; position: absolute; bottom: -1px; height: 3px; background: currentColor; inset-inline: 2px; border-radius: 4px 4px 0 0; }
     .connection-group { gap: 18px; color: var(--muted); white-space: nowrap; font-size: 13px; }
     .signal { color: var(--muted); font-size: 13px; white-space: nowrap; }
@@ -165,6 +166,40 @@
     @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
     {% block styles %}{% endblock %}
   </style>
+  <script id="navigation">
+    (() => {
+      let destination, fallback;
+      function resume() {
+        if (!destination) return;
+        clearTimeout(fallback);
+        destination.removeAttribute('aria-busy');
+        destination = null;
+        window.dispatchEvent(new Event('console-resume'));
+      }
+      // A document can keep streaming until the next page receives its first byte.
+      // Observe clicks after the driver's navigation guard, without intercepting links.
+      window.addEventListener('click', event => {
+        const link = event.target.closest?.('.nav a');
+        if (!link || event.defaultPrevented || event.button || event.ctrlKey || event.metaKey ||
+            event.altKey || event.shiftKey || link.target || link.hasAttribute('download')) return;
+        clearTimeout(fallback);
+        destination?.removeAttribute('aria-busy');
+        destination = link;
+        link.setAttribute('aria-busy', 'true');
+        window.dispatchEvent(new Event('console-depart'));
+        fallback = setTimeout(resume, 6000); // Cancelled navigation or stalled destination.
+      });
+      window.addEventListener('pageshow', resume);
+      // A gateway restart invalidates the trusted WLAN cookie. Revisit the page
+      // through normal authentication, without navigating away or replaying commands.
+      let nextCheck = 0;
+      window.addEventListener('console-unauthorized', () => {
+        if (destination || document.hidden || location.protocol !== 'https:' || Date.now() < nextCheck) return;
+        nextCheck = Date.now() + 10000;
+        fetch(location.pathname, {cache:'no-cache', signal:AbortSignal.timeout(3500)}).catch(() => {});
+      });
+    })();
+  </script>
   <script id="theme-init">
     // The camera console and tracker share a host but use different ports.
     (() => {

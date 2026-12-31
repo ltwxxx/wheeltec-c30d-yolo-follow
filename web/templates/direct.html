@@ -6,7 +6,7 @@
     .cockpit { display: grid; grid-template-columns: minmax(0, 1.68fr) minmax(390px, 1fr); gap: var(--gap); }
     .front { display: flex; flex-direction: column; }
     .monitor { display: grid; place-items: center; position: relative; background: #06090d; min-height: clamp(315px, 54svh, 680px); flex: 1; isolation: isolate; }
-    .monitor img { position: absolute; width: 100%; height: 100%; object-fit: contain; z-index: -1; }
+    .monitor canvas { position: absolute; width: 100%; height: 100%; object-fit: contain; z-index: -1; }
     .zoom { overflow: hidden; }
     .zoom #view { position: fixed; inset: 0 0 calc(var(--dock) + env(safe-area-inset-bottom)); z-index: 11; max-height: none; width: 100%; aspect-ratio: auto; }
     .zoom #exitView { display: flex; }
@@ -132,7 +132,7 @@
           </div>
         </div>
         <div class="monitor" id="view">
-          <img alt="直驱实时画面" id="camera" hidden draggable="false">
+          <canvas id="camera" role="img" aria-label="直驱实时画面" hidden></canvas>
           <span class="aim" id="aim" hidden>{{ icon('guide') }}</span>
           <span class="signal" id="feed">等待相机</span>
           <div id="waiting">{{ icon('offline') }}<span id="cameraNote">正在连接车头相机…</span></div>
