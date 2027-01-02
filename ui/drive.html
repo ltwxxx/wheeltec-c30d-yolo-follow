@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#07110f">
+  <title>极速驾驶 · 小车摄像头控制台</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/control.css">
+  <link rel="stylesheet" href="/drive.css">
+</head>
+<body data-state="idle" class="drv-page">
+  <a class="skip-link" href="#drv-main">跳到主要内容</a>
+
+  <header class="topbar drv-topbar">
+    <a class="brand" href="/" aria-label="WHEELTEC C30D 驾驶控制台">
+      <span class="brand__sigil" aria-hidden="true">
+        <svg viewBox="0 0 44 44" fill="none">
+          <circle cx="22" cy="22" r="3.2" fill="currentColor"/>
+          <path d="M14.5 14.5a10.6 10.6 0 0 0 0 15M29.5 29.5a10.6 10.6 0 0 0 0-15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span class="brand__copy">
+        <span class="brand__eyebrow">WHEELTEC C30D <i>/</i> BTF DRIVE</span>
+        <span class="brand__name">极速驾驶 <small>WASD · CAMERA</small></span>
+      </span>
+    </a>
+    <div class="topbar__right">
+      <span class="drv-state-label">状态</span>
+      <span class="state-pill" id="drvStatePill"><span class="state-pill__dot" aria-hidden="true"></span><span id="drvStateText">连接中</span></span>
+      <span class="live-badge" id="drvBatteryBadge">— V</span>
+      <button class="btn btn--stop ctl-estop-top" id="drvEstopTop" type="button" title="紧急停止：立即 /stop 并释放控制权（仅驾驶时显示）">急停</button>
+      <time class="clock" id="drvClock">--:--:--</time>
+    </div>
+  </header>
+
+  <main id="drv-main" class="drv-main">
+    <div class="ctl-banner" id="drvBanner" role="status" aria-live="polite">正在连接控制 Hub…</div>
+    <span id="drvHeroMode" class="sr-only">—</span>
+
+    <div class="drv-stage">
+      <!-- ============ 实时摄像头 ============ -->
+      <section class="card drv-camera-card" id="drv-camera-card">
+        <div class="drv-cam-wrap" id="drvCamWrap">
+          <img id="drvCam" alt="小车摄像头实时画面" draggable="false">
+          <div class="drv-cam-empty" id="drvCamEmpty">等待摄像头画面…</div>
+          <div class="drv-crosshair" aria-hidden="true"><i></i><i></i></div>
+          <span class="drv-cam-corner drv-cam-corner--tl">● LIVE · CAM / FRONT</span>
+          <span class="drv-cam-corner drv-cam-corner--tr" id="drvCamModeNote">—</span>
+          <span class="drv-cam-corner drv-cam-corner--br" id="drvCamAge">— fps</span>
+          <div class="drv-speed-hud" aria-label="当前时速">
+            <span class="drv-speed-hud__label">当前时速</span>
+            <span class="drv-speed-hud__num" id="drvSpeedNow">0.0</span>
+            <span class="drv-speed-hud__unit">km/h</span>
+            <span class="drv-speed-hud__sub" id="drvSpeedMs">0.00 m/s</span>
+          </div>
+          <div class="drv-cam-glow" aria-hidden="true"></div>
+          <span class="chip chip--quiet" id="drvCamChip">等待画面</span>
+        </div>
+        <div class="drv-cam-stats">
+          <span class="drv-cam-stat"><i>画面</i><b id="drvCamSize">—</b></span>
+          <span class="drv-cam-stat"><i>帧率</i><b id="drvCamFps">—</b></span>
+          <span class="drv-cam-stat"><i>帧龄</i><b id="drvCamLatency">—</b></span>
+          <span class="drv-cam-stat drv-cam-stat--hint">Astra → ROS 只读桥 → 12345 MJPEG 推流</span>
+        </div>
+      </section>
+
+      <!-- ============ 控制栏 ============ -->
+      <aside class="drv-side">
+        <section class="card drv-drive-card" id="drv-wheel-card">
+          <header class="card__head">
+            <div>
+              <p class="eyebrow">WASD TURBO DRIVE <span>/</span> 直驱</p>
+              <h2>键盘 / 触屏驾驶</h2>
+            </div>
+            <span class="chip chip--quiet" id="drvBackendChip">未接管</span>
+          </header>
+
+          <div class="drv-pad" aria-label="WASD 方向键">
+            <button class="drv-key drv-key--w" data-key="KeyW" type="button"><span class="drv-key__glyph">W</span><span class="drv-key__sub">前进</span></button>
+            <button class="drv-key drv-key--a" data-key="KeyA" type="button"><span class="drv-key__glyph">A</span><span class="drv-key__sub">左转</span></button>
+            <button class="drv-key drv-key--s" data-key="KeyS" type="button"><span class="drv-key__glyph">S</span><span class="drv-key__sub">后退</span></button>
+            <button class="drv-key drv-key--d" data-key="KeyD" type="button"><span class="drv-key__glyph">D</span><span class="drv-key__sub">右转</span></button>
+          </div>
+
+          <p class="drv-hint">按住 <b>W/A/S/D</b> 立即发车，松开即停；<b>W+D</b> 可斜向行驶。</p>
+
+          <div class="ctl-btn-row drv-actions">
+            <button class="btn btn--teal" id="drvArmBtn" type="button">进入极速直驱</button>
+            <button class="btn" id="drvStopBtn" type="button">停车并释放</button>
+            <button class="btn" id="drvResetBtn" type="button">复位保持</button>
+          </div>
+        </section>
+
+        <!-- 折叠：速度与画面 -->
+        <details class="card drv-fold" id="drv-fold-speed">
+          <summary class="drv-fold__head">
+            <span class="drv-fold__title"><i class="eyebrow">SPEED &amp; PICTURE</i><b>速度与画面</b></span>
+            <span class="drv-fold__meta"><span class="chip chip--quiet" id="drvLimitChip">—</span><span class="drv-fold__chev" aria-hidden="true"></span></span>
+          </summary>
+          <div class="drv-fold__body">
+            <div class="drv-presets" id="drvPresets">
+              <button class="btn drv-preset" data-speed="1" type="button">极速 <b>1.00</b><small>m/s</small></button>
+              <button class="btn drv-preset" data-speed="0.75" type="button">快速 <b>0.75</b><small>m/s</small></button>
+              <button class="btn drv-preset" data-speed="0.5" type="button">标准 <b>0.50</b><small>m/s</small></button>
+              <button class="btn drv-preset" data-speed="0.25" type="button">稳健 <b>0.25</b><small>m/s</small></button>
+              <button class="btn drv-preset drv-preset--danger" id="drvMaxPreset" data-speed="32.7" type="button" hidden>无上限 <b>32.7</b><small>m/s</small></button>
+            </div>
+
+            <div class="drv-seg" id="drvCamModes" role="group" aria-label="画面模式">
+              <span class="drv-seg__label">画面模式</span>
+              <button class="drv-mode-btn" data-mode="smooth" type="button">无敌流畅</button>
+              <button class="drv-mode-btn" data-mode="hd" type="button">无敌高清</button>
+              <button class="drv-mode-btn" data-mode="off" type="button" title="不显示视频：停止图像订阅/编码/传输，把 CPU 和带宽让给驾驶">无画面</button>
+            </div>
+
+            <div class="drv-unlimited-row">
+              <button class="btn drv-unlimited-btn" id="drvUnlimitedBtn" type="button">无上限模式：关</button>
+              <span class="drv-unlimited-note">解除软件限速 → 只受串口协议 ±32.7 m/s / rad/s 与电机物理极限约束</span>
+            </div>
+
+            <div class="drv-speed-row">
+              <label for="drvSpeed">前进最高速度</label>
+              <input type="range" id="drvSpeed" min="0.25" max="1" step="0.05" value="1">
+              <output id="drvSpeedOut">1.00 m/s</output>
+            </div>
+            <div class="drv-speed-row">
+              <label for="drvSpin">旋转角速度</label>
+              <input type="range" id="drvSpin" min="0.2" max="4" step="0.1" value="4">
+              <output id="drvSpinOut">4.00 rad/s</output>
+            </div>
+            <div class="drv-speed-row drv-speed-row--apply">
+              <span></span>
+              <button class="btn btn--teal" id="drvApplyLimits" type="button">应用限速</button>
+              <output id="drvLimitsOut">—</output>
+            </div>
+
+            <p class="fineprint drv-fold__note">普通直驱上限 1.00 m/s / 行进 2.50 rad/s / 原地 4.00 rad/s。无上限模式只受串口协议 ±32.7 与物理极限约束。纯遥控模式不按距离自动停车，只保留急停、心跳丢失 2.5 s、电压 &lt;10.8 V、传感器/执行器异常自动停车。高速风险自担。</p>
+          </div>
+        </details>
+
+        <!-- 折叠：遥测 -->
+        <details class="card drv-fold" id="drv-fold-telemetry">
+          <summary class="drv-fold__head">
+            <span class="drv-fold__title"><i class="eyebrow">TELEMETRY</i><b>实时遥测</b></span>
+            <span class="drv-fold__meta"><span class="drv-fold__kv" id="drvVoltage">— V</span><span class="drv-fold__kv drv-fold__kv--sm" id="drvHeartbeat">—</span><span class="drv-fold__chev" aria-hidden="true"></span></span>
+          </summary>
+          <div class="drv-fold__body">
+            <div class="drv-tiles">
+              <div class="drv-tile"><span class="drv-tile__label">当前时速</span><b class="drv-tile__val" id="drvSpeedRow">—</b></div>
+              <div class="drv-tile"><span class="drv-tile__label">状态</span><b class="drv-tile__val drv-tile__val--sm" id="drvMode">—</b></div>
+              <div class="drv-tile drv-tile--wide"><span class="drv-tile__label">当前指令</span><b class="drv-tile__val drv-tile__val--sm" id="drvCmd">—</b></div>
+              <div class="drv-tile"><span class="drv-tile__label">前 / 后净距</span><b class="drv-tile__val drv-tile__val--sm" id="drvClear">—</b></div>
+              <div class="drv-tile"><span class="drv-tile__label">速度上限</span><b class="drv-tile__val drv-tile__val--sm" id="drvLimit">—</b></div>
+            </div>
+            <p class="fineprint drv-fold__note">电压来自 STM32 电池 ADC → 串口遥测 → ROS <code>/PowerVoltage</code>；心跳为页面与 12345 Hub 的存活时间。</p>
+          </div>
+        </details>
+
+        <!-- 折叠：事件 -->
+        <details class="card drv-fold" id="drv-fold-log">
+          <summary class="drv-fold__head">
+            <span class="drv-fold__title"><i class="eyebrow">EVENTS</i><b>事件</b></span>
+            <span class="drv-fold__meta"><span class="drv-fold__chev" aria-hidden="true"></span></span>
+          </summary>
+          <div class="drv-fold__body">
+            <ul class="map-log" id="drvLog"></ul>
+          </div>
+        </details>
+
+        <details class="card drv-fold drv-fold--help" id="drv-fold-help">
+          <summary class="drv-fold__head">
+            <span class="drv-fold__title"><i class="eyebrow">HELP</i><b>说明与局域网地址</b></span>
+            <span class="drv-fold__meta"><span class="drv-fold__chev" aria-hidden="true"></span></span>
+          </summary>
+          <div class="drv-fold__body">
+            <p class="fineprint drv-fold__note">局域网访问：<b>http://192.168.1.204:12345/drive</b>。极速直驱会暂停旧跟随台、停止旧执行器并启动 <code>/cmd_vel</code> 直驱节点 <code>btf_direct_drive</code>，因此可超过旧执行器 0.25 m/s 上限。任何安全门（LiDAR、电压、心跳、旧执行器占用）不满足都会自动停车并释放。</p>
+          </div>
+        </details>
+      </aside>
+    </div>
+  </main>
+
+  <script src="/drive.js?v=9"></script>
+</body>
+</html>

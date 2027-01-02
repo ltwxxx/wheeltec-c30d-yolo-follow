@@ -1,0 +1,2 @@
+21a455f607bf260a95294c81ba912a00600a53fc5807ef01f7c87e1a1fae48f0  firmware/original/R550_C30D(2.0)_Mini小车STM32源码_GMR编码器_2026.09.21.zip
+0d5b8ec50a4d7a7727c12dd087e41a305bb04d53e7802989a6a31329e4cd0ea4  firmware/original/WHEELTEC.hex
